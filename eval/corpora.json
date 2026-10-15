@@ -1,0 +1,26 @@
+{
+  "description": "Eval corpora pinned to exact commit SHAs. Cloned by eval/fetch_corpora.py.",
+  "corpora": [
+    {
+      "name": "flask",
+      "url": "https://github.com/pallets/flask",
+      "ref": "3.0.3",
+      "sha": "c12a5d874c5a014495eb2db8a73f40037bc813ac",
+      "language": "python"
+    },
+    {
+      "name": "requests",
+      "url": "https://github.com/psf/requests",
+      "ref": "v2.32.3",
+      "sha": "0e322af87745eff34caffe4df68456ebc20d9068",
+      "language": "python"
+    },
+    {
+      "name": "express",
+      "url": "https://github.com/expressjs/express",
+      "ref": "4.19.2",
+      "sha": "04bc62787be974874bc1467b23606c36bc9779ba",
+      "language": "javascript"
+    }
+  ]
+}

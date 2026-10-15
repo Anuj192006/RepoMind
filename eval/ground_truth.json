@@ -1,0 +1,696 @@
+{
+  "description": "Natural-language code-search queries labelled with the file(s) and symbol(s) that answer them. Labels were written against the pinned SHAs in corpora.json and validated by eval/validate_labels.py, which fails if a labelled path or symbol is absent from the corpus.",
+  "confidence_note": "confidence=low marks a label the author was unsure about: usually a query with several defensible answers, or a symbol that is not cleanly chunkable. Review these before trusting per-query results.",
+  "queries": [
+    {
+      "id": "flask-001",
+      "repo": "flask",
+      "query": "where is the session cookie signed and serialized",
+      "files": ["src/flask/sessions.py"],
+      "symbols": ["save_session", "get_signing_serializer"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-002",
+      "repo": "flask",
+      "query": "how does flask decide whether to set the session cookie",
+      "files": ["src/flask/sessions.py"],
+      "symbols": ["should_set_cookie"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-003",
+      "repo": "flask",
+      "query": "set the samesite attribute on the session cookie",
+      "files": ["src/flask/sessions.py"],
+      "symbols": ["get_cookie_samesite"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-004",
+      "repo": "flask",
+      "query": "load configuration values from environment variables with a prefix",
+      "files": ["src/flask/config.py"],
+      "symbols": ["from_prefixed_env"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-005",
+      "repo": "flask",
+      "query": "read configuration from a python file",
+      "files": ["src/flask/config.py"],
+      "symbols": ["from_pyfile"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-006",
+      "repo": "flask",
+      "query": "load settings from a json or toml config file",
+      "files": ["src/flask/config.py"],
+      "symbols": ["from_file"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-007",
+      "repo": "flask",
+      "query": "register a blueprint on the application",
+      "files": ["src/flask/sansio/app.py"],
+      "symbols": ["register_blueprint"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-008",
+      "repo": "flask",
+      "query": "convert a view return value into a response object",
+      "files": ["src/flask/app.py"],
+      "symbols": ["make_response"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-009",
+      "repo": "flask",
+      "query": "dispatch the request to the matched view function",
+      "files": ["src/flask/app.py"],
+      "symbols": ["dispatch_request", "full_dispatch_request"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-010",
+      "repo": "flask",
+      "query": "handle an uncaught exception and return a 500 error",
+      "files": ["src/flask/app.py"],
+      "symbols": ["handle_exception", "handle_user_exception"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-011",
+      "repo": "flask",
+      "query": "start the built in development server",
+      "files": ["src/flask/app.py"],
+      "symbols": ["run"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-012",
+      "repo": "flask",
+      "query": "serve a file from a directory as a download",
+      "files": ["src/flask/helpers.py"],
+      "symbols": ["send_from_directory", "send_file"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-013",
+      "repo": "flask",
+      "query": "stream a rendered template to the client",
+      "files": ["src/flask/templating.py"],
+      "symbols": ["stream_template", "stream_template_string", "_stream"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-014",
+      "repo": "flask",
+      "query": "render a jinja template with the application context",
+      "files": ["src/flask/templating.py"],
+      "symbols": ["render_template", "_render"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-015",
+      "repo": "flask",
+      "query": "flash a message to show on the next request",
+      "files": ["src/flask/helpers.py"],
+      "symbols": ["flash", "get_flashed_messages"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-016",
+      "repo": "flask",
+      "query": "class based view that dispatches by http method",
+      "files": ["src/flask/views.py"],
+      "symbols": ["MethodView", "dispatch_request", "as_view"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-017",
+      "repo": "flask",
+      "query": "create the jinja environment for the app",
+      "files": ["src/flask/app.py", "src/flask/sansio/app.py"],
+      "symbols": ["create_jinja_environment"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-018",
+      "repo": "flask",
+      "query": "push and pop an application context",
+      "files": ["src/flask/ctx.py"],
+      "symbols": ["AppContext", "push", "pop"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-019",
+      "repo": "flask",
+      "query": "run a callback after this request finishes",
+      "files": ["src/flask/ctx.py"],
+      "symbols": ["after_this_request"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-020",
+      "repo": "flask",
+      "query": "abort the request with an http error status",
+      "files": ["src/flask/helpers.py"],
+      "symbols": ["abort"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-021",
+      "repo": "flask",
+      "query": "the wsgi application entry point",
+      "files": ["src/flask/app.py"],
+      "symbols": ["wsgi_app", "__call__"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-022",
+      "repo": "flask",
+      "query": "register an error handler for a status code",
+      "files": ["src/flask/sansio/scaffold.py"],
+      "symbols": ["errorhandler", "register_error_handler"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-023",
+      "repo": "flask",
+      "query": "add a url rule mapping a path to a view",
+      "files": ["src/flask/sansio/app.py", "src/flask/sansio/scaffold.py"],
+      "symbols": ["add_url_rule", "route"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-024",
+      "repo": "flask",
+      "query": "build a url for an endpoint with url_for",
+      "files": ["src/flask/app.py", "src/flask/helpers.py"],
+      "symbols": ["url_for"],
+      "confidence": "medium"
+    },
+    {
+      "id": "flask-025",
+      "repo": "flask",
+      "query": "register a custom jinja template filter",
+      "files": ["src/flask/sansio/app.py"],
+      "symbols": ["template_filter", "add_template_filter"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-026",
+      "repo": "flask",
+      "query": "run a function before every request",
+      "files": ["src/flask/sansio/scaffold.py"],
+      "symbols": ["before_request"],
+      "confidence": "high"
+    },
+    {
+      "id": "flask-027",
+      "repo": "flask",
+      "query": "create a test client for the application",
+      "files": ["src/flask/app.py"],
+      "symbols": ["test_client", "test_request_context"],
+      "confidence": "medium"
+    },
+    {
+      "id": "flask-028",
+      "repo": "flask",
+      "query": "how long should static files be cached",
+      "files": ["src/flask/app.py", "src/flask/blueprints.py"],
+      "symbols": ["get_send_file_max_age"],
+      "confidence": "high"
+    },
+
+    {
+      "id": "requests-001",
+      "repo": "requests",
+      "query": "build the http basic authentication header",
+      "files": ["src/requests/auth.py"],
+      "symbols": ["_basic_auth_str", "HTTPBasicAuth", "__call__"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-002",
+      "repo": "requests",
+      "query": "compute the digest authentication response header",
+      "files": ["src/requests/auth.py"],
+      "symbols": ["build_digest_header"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-003",
+      "repo": "requests",
+      "query": "retry the request after a 401 authentication challenge",
+      "files": ["src/requests/auth.py"],
+      "symbols": ["handle_401"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-004",
+      "repo": "requests",
+      "query": "follow redirects and rebuild the next request",
+      "files": ["src/requests/sessions.py"],
+      "symbols": ["resolve_redirects", "get_redirect_target"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-005",
+      "repo": "requests",
+      "query": "strip the authorization header when redirected to a different host",
+      "files": ["src/requests/sessions.py"],
+      "symbols": ["should_strip_auth", "rebuild_auth"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-006",
+      "repo": "requests",
+      "query": "choose which transport adapter handles a url",
+      "files": ["src/requests/sessions.py"],
+      "symbols": ["get_adapter"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-007",
+      "repo": "requests",
+      "query": "mount a transport adapter for a url prefix",
+      "files": ["src/requests/sessions.py"],
+      "symbols": ["mount"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-008",
+      "repo": "requests",
+      "query": "merge per request settings with session level settings",
+      "files": ["src/requests/sessions.py"],
+      "symbols": ["merge_setting", "merge_environment_settings", "merge_hooks"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-009",
+      "repo": "requests",
+      "query": "send a prepared request through the adapter",
+      "files": ["src/requests/sessions.py", "src/requests/adapters.py"],
+      "symbols": ["send"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-010",
+      "repo": "requests",
+      "query": "initialise the urllib3 connection pool manager",
+      "files": ["src/requests/adapters.py"],
+      "symbols": ["init_poolmanager", "proxy_manager_for"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-011",
+      "repo": "requests",
+      "query": "verify the server tls certificate and ca bundle",
+      "files": ["src/requests/adapters.py"],
+      "symbols": ["cert_verify"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-012",
+      "repo": "requests",
+      "query": "build a Response object from the urllib3 response",
+      "files": ["src/requests/adapters.py"],
+      "symbols": ["build_response"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-013",
+      "repo": "requests",
+      "query": "encode multipart form data for a file upload",
+      "files": ["src/requests/models.py"],
+      "symbols": ["_encode_files"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-014",
+      "repo": "requests",
+      "query": "prepare the request body from data or json",
+      "files": ["src/requests/models.py"],
+      "symbols": ["prepare_body"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-015",
+      "repo": "requests",
+      "query": "normalize and idna encode the request url",
+      "files": ["src/requests/models.py"],
+      "symbols": ["prepare_url", "_get_idna_encoded_host"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-016",
+      "repo": "requests",
+      "query": "set the content length header on the request",
+      "files": ["src/requests/models.py"],
+      "symbols": ["prepare_content_length"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-017",
+      "repo": "requests",
+      "query": "guess the character encoding from the response headers",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["get_encoding_from_headers"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-018",
+      "repo": "requests",
+      "query": "detect the json encoding of a byte string",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["guess_json_utf"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-019",
+      "repo": "requests",
+      "query": "parse the http Link header into a list",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["parse_header_links"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-020",
+      "repo": "requests",
+      "query": "decide whether the proxy should be bypassed for a url",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["should_bypass_proxies", "get_environ_proxies"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-021",
+      "repo": "requests",
+      "query": "read credentials from the netrc file",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["get_netrc_auth"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-022",
+      "repo": "requests",
+      "query": "determine the length of a file like object",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["super_len"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-023",
+      "repo": "requests",
+      "query": "copy cookies from a response into the cookie jar",
+      "files": ["src/requests/cookies.py"],
+      "symbols": ["extract_cookies_to_jar", "get_cookie_header"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-024",
+      "repo": "requests",
+      "query": "case insensitive dictionary for http headers",
+      "files": ["src/requests/structures.py"],
+      "symbols": ["CaseInsensitiveDict"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-025",
+      "repo": "requests",
+      "query": "register and dispatch response hooks",
+      "files": ["src/requests/hooks.py", "src/requests/models.py"],
+      "symbols": ["dispatch_hook", "default_hooks", "register_hook"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-026",
+      "repo": "requests",
+      "query": "iterate over the response body in chunks",
+      "files": ["src/requests/models.py"],
+      "symbols": ["iter_content", "iter_lines"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-027",
+      "repo": "requests",
+      "query": "raise an exception for a 4xx or 5xx status code",
+      "files": ["src/requests/models.py"],
+      "symbols": ["raise_for_status"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-028",
+      "repo": "requests",
+      "query": "percent encode a uri without double encoding it",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["requote_uri", "unquote_unreserved"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-029",
+      "repo": "requests",
+      "query": "extract the username and password from a url",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["get_auth_from_url"],
+      "confidence": "high"
+    },
+    {
+      "id": "requests-030",
+      "repo": "requests",
+      "query": "the default user agent string",
+      "files": ["src/requests/utils.py"],
+      "symbols": ["default_user_agent", "default_headers"],
+      "confidence": "high"
+    },
+
+    {
+      "id": "express-001",
+      "repo": "express",
+      "query": "send a json response to the client",
+      "files": ["lib/response.js"],
+      "symbols": ["res.json", "res.jsonp"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-002",
+      "repo": "express",
+      "query": "set a cookie on the response",
+      "files": ["lib/response.js"],
+      "symbols": ["res.cookie", "res.clearCookie"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-003",
+      "repo": "express",
+      "query": "redirect the client to another url",
+      "files": ["lib/response.js"],
+      "symbols": ["res.redirect", "res.location"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-004",
+      "repo": "express",
+      "query": "send a file to the client with sendFile",
+      "files": ["lib/response.js"],
+      "symbols": ["res.sendFile"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-005",
+      "repo": "express",
+      "query": "set the content type of the response",
+      "files": ["lib/response.js"],
+      "symbols": ["res.type", "res.set", "res.header"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-006",
+      "repo": "express",
+      "query": "render a view template and send the html",
+      "files": ["lib/response.js"],
+      "symbols": ["res.render"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-007",
+      "repo": "express",
+      "query": "trigger a file download with a content disposition header",
+      "files": ["lib/response.js"],
+      "symbols": ["res.download", "res.attachment"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-008",
+      "repo": "express",
+      "query": "content negotiation based on the accept header",
+      "files": ["lib/response.js", "lib/request.js"],
+      "symbols": ["res.format", "req.accepts"],
+      "confidence": "medium"
+    },
+    {
+      "id": "express-009",
+      "repo": "express",
+      "query": "generate an etag for the response body",
+      "files": ["lib/utils.js"],
+      "symbols": ["exports.compileETag", "createETagGenerator"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-010",
+      "repo": "express",
+      "query": "parse the url query string into an object",
+      "files": ["lib/middleware/query.js", "lib/utils.js"],
+      "symbols": ["module.exports", "exports.compileQueryParser", "parseExtendedQueryString"],
+      "confidence": "medium"
+    },
+    {
+      "id": "express-011",
+      "repo": "express",
+      "query": "look up a view template file on disk",
+      "files": ["lib/view.js"],
+      "symbols": ["View.prototype.lookup", "View.prototype.resolve"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-012",
+      "repo": "express",
+      "query": "match a request path against a route layer",
+      "files": ["lib/router/layer.js"],
+      "symbols": ["Layer.prototype.match"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-013",
+      "repo": "express",
+      "query": "dispatch a request to the handlers of a route",
+      "files": ["lib/router/route.js"],
+      "symbols": ["Route.prototype.dispatch"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-014",
+      "repo": "express",
+      "query": "walk the middleware stack and call next",
+      "files": ["lib/router/index.js"],
+      "symbols": ["proto.handle"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-015",
+      "repo": "express",
+      "query": "mount middleware with app.use",
+      "files": ["lib/application.js"],
+      "symbols": ["app.use"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-016",
+      "repo": "express",
+      "query": "handle named route parameters with app.param",
+      "files": ["lib/application.js", "lib/router/index.js"],
+      "symbols": ["app.param", "proto.param", "proto.process_params"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-017",
+      "repo": "express",
+      "query": "register a template engine for a file extension",
+      "files": ["lib/application.js"],
+      "symbols": ["app.engine"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-018",
+      "repo": "express",
+      "query": "read a header value from the incoming request",
+      "files": ["lib/request.js"],
+      "symbols": ["req.header", "req.get"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-019",
+      "repo": "express",
+      "query": "check the content type of the request body",
+      "files": ["lib/request.js"],
+      "symbols": ["req.is"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-020",
+      "repo": "express",
+      "query": "work out the client ip address behind a proxy",
+      "files": ["lib/request.js"],
+      "symbols": ["defineGetter"],
+      "confidence": "low"
+    },
+    {
+      "id": "express-021",
+      "repo": "express",
+      "query": "default application settings and configuration",
+      "files": ["lib/application.js"],
+      "symbols": ["app.defaultConfiguration", "app.init"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-022",
+      "repo": "express",
+      "query": "create a route object for a path",
+      "files": ["lib/application.js", "lib/router/index.js"],
+      "symbols": ["app.route", "proto.route"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-023",
+      "repo": "express",
+      "query": "set the http status code of the response",
+      "files": ["lib/response.js"],
+      "symbols": ["res.status", "res.sendStatus"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-024",
+      "repo": "express",
+      "query": "handle an error thrown inside middleware",
+      "files": ["lib/router/layer.js"],
+      "symbols": ["Layer.prototype.handle_error"],
+      "confidence": "medium"
+    },
+    {
+      "id": "express-025",
+      "repo": "express",
+      "query": "add a vary header to the response",
+      "files": ["lib/response.js"],
+      "symbols": ["res.vary"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-026",
+      "repo": "express",
+      "query": "decode a url path parameter value",
+      "files": ["lib/router/layer.js"],
+      "symbols": ["decode_param"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-027",
+      "repo": "express",
+      "query": "trust proxy setting compilation",
+      "files": ["lib/utils.js"],
+      "symbols": ["exports.compileTrust"],
+      "confidence": "high"
+    },
+    {
+      "id": "express-028",
+      "repo": "express",
+      "query": "initialise request and response prototypes per request",
+      "files": ["lib/middleware/init.js"],
+      "symbols": ["exports.init"],
+      "confidence": "medium"
+    }
+  ]
+}

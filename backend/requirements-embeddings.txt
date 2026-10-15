@@ -1,0 +1,9 @@
+# Optional: real semantic embeddings for the vector half of hybrid retrieval.
+#
+# Groq exposes no embeddings endpoint, so vectors are produced locally. This pulls in
+# torch (~2.5GB installed), which is why it is NOT in requirements.txt: the Docker
+# image and the Vercel build stay small, and without it RepoMind falls back to the
+# numpy-only hashing provider in backend/embeddings.py.
+#
+#   pip install -r backend/requirements-embeddings.txt
+sentence-transformers>=3.0,<7

@@ -3,3 +3,8 @@ uvicorn
 python-multipart
 httpx
 python-dotenv
+numpy
+tree_sitter>=0.21
+tree_sitter_python>=0.21
+tree_sitter_javascript>=0.21
+tree_sitter_typescript>=0.21

@@ -1,0 +1,321 @@
+"""The retrieval index and the configurable search pipeline.
+
+``main.py`` keeps its role as the HTTP layer and holds one module-level
+:class:`SearchIndex`. Retrieval lives here so the eval harness can build an index over
+an arbitrary directory and run a named :class:`RetrievalConfig` against it without
+touching FastAPI or global request state.
+
+Pipelines, selected by config name:
+
+===================  ===========================================================
+``bm25_only``        Lexical only, using the original weighted scorer that ships
+                     in production (BM25 + symbol/path overlap + fuzzy ratio).
+``vector_only``      Embedding cosine similarity only.
+``hybrid``           Reciprocal Rank Fusion of the lexical and vector rankings.
+``hybrid_weighted``  Hybrid, but fused by weighted addition of normalised scores.
+                     Kept so the RRF change stays measurable (and revertible).
+``hybrid_rerank``    ``hybrid`` followed by the Groq LLM reranker.
+===================  ===========================================================
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from embeddings import CachedEmbedder
+from fusion import DEFAULT_RRF_K, fuse_weighted, reciprocal_rank_fusion
+from text_utils import normalize_identifier, tokenize
+
+QUERY_EXPANSIONS = {
+    "login": ["auth", "signin", "token", "credential", "session"],
+    "authentication": ["auth", "login", "jwt", "token", "session", "credential"],
+    "auth": ["authentication", "login", "jwt", "token", "session"],
+    "api": ["endpoint", "request", "fetch", "axios", "http", "route"],
+    "fetch": ["load", "query", "request", "api", "axios", "db"],
+    "data": ["fetch", "load", "query", "db", "database", "select"],
+    "payment": ["billing", "charge", "stripe", "checkout", "invoice", "transaction"],
+    "dashboard": ["analytics", "stats", "summary", "overview"],
+    "navbar": ["nav", "navigation", "header", "menu"],
+    "component": ["react", "jsx", "tsx", "render", "ui"],
+    "renders": ["render", "return", "component", "jsx"],
+}
+
+BM25_K1 = 1.5
+BM25_B = 0.75
+
+
+def build_query_terms(query: str) -> List[Tuple[str, float]]:
+    """Query tokens plus synonym expansions at a reduced weight."""
+    weighted_terms: List[Tuple[str, float]] = []
+    seen = set()
+
+    for term in tokenize(query):
+        if term not in seen:
+            weighted_terms.append((term, 1.0))
+            seen.add(term)
+        for expanded in QUERY_EXPANSIONS.get(term, []):
+            if expanded not in seen:
+                weighted_terms.append((expanded, 0.6))
+                seen.add(expanded)
+
+    return weighted_terms
+
+
+@dataclass(frozen=True)
+class RetrievalConfig:
+    """One point in the retrieval design space."""
+
+    name: str
+    use_lexical: bool = True
+    use_vector: bool = False
+    fusion: str = "rrf"  # "rrf" | "weighted" | "none"
+    rerank: bool = False
+    chunker: str = "ast"  # "ast" | "legacy"
+    rrf_k: int = DEFAULT_RRF_K
+    lexical_weight: float = 1.0
+    vector_weight: float = 1.0
+    candidate_limit: int = 25
+    embedding_provider: str = "auto"
+
+    def describe(self) -> str:
+        parts = []
+        if self.use_lexical:
+            parts.append("bm25")
+        if self.use_vector:
+            parts.append("vector")
+        joined = "+".join(parts) or "none"
+        if self.use_lexical and self.use_vector:
+            joined += f" via {self.fusion}" + (f"(k={self.rrf_k})" if self.fusion == "rrf" else "")
+        if self.rerank:
+            joined += " + groq rerank"
+        return f"{joined}, chunker={self.chunker}"
+
+
+CONFIGS: Dict[str, RetrievalConfig] = {
+    "bm25_only": RetrievalConfig(name="bm25_only", use_lexical=True, use_vector=False, fusion="none"),
+    "vector_only": RetrievalConfig(name="vector_only", use_lexical=False, use_vector=True, fusion="none"),
+    "hybrid": RetrievalConfig(name="hybrid", use_lexical=True, use_vector=True, fusion="rrf"),
+    "hybrid_weighted": RetrievalConfig(
+        name="hybrid_weighted", use_lexical=True, use_vector=True, fusion="weighted"
+    ),
+    "hybrid_rerank": RetrievalConfig(
+        name="hybrid_rerank", use_lexical=True, use_vector=True, fusion="rrf", rerank=True
+    ),
+}
+
+DEFAULT_CONFIG_NAME = "hybrid"
+
+
+def get_config(name: str, **overrides) -> RetrievalConfig:
+    if name not in CONFIGS:
+        raise KeyError(f"Unknown retrieval config '{name}'. Known: {sorted(CONFIGS)}")
+    config = CONFIGS[name]
+    return replace(config, **overrides) if overrides else config
+
+
+class SearchIndex:
+    """Holds chunk documents plus the lexical and vector structures over them."""
+
+    def __init__(self, *, embedder: Optional[CachedEmbedder] = None) -> None:
+        self.chunks: List[Dict] = []
+        self.doc_frequencies: Counter = Counter()
+        self.average_document_length: float = 0.0
+        self.repo_path: Optional[Path] = None
+        self.commit_sha: Optional[str] = None
+        self._embedder = embedder
+        self._vectors: Optional[np.ndarray] = None
+        self._vector_ids: List[str] = []
+        self._by_id: Dict[str, Dict] = {}
+
+    # ---------------------------------------------------------------- build
+    def set_chunks(self, chunks: Sequence[Dict], *, repo_path: Optional[Path] = None, commit_sha: Optional[str] = None) -> None:
+        self.chunks = list(chunks)
+        self._by_id = {chunk["id"]: chunk for chunk in self.chunks}
+        self.doc_frequencies, self.average_document_length = self._prepare_lexical(self.chunks)
+        self.repo_path = repo_path if repo_path is not None else self.repo_path
+        self.commit_sha = commit_sha
+        self._vectors = None
+        self._vector_ids = []
+
+    @staticmethod
+    def _prepare_lexical(chunks: Sequence[Dict]) -> Tuple[Counter, float]:
+        if not chunks:
+            return Counter(), 0.0
+        df_counter: Counter = Counter()
+        total_length = 0
+        for chunk in chunks:
+            total_length += chunk["document_length"]
+            for term in chunk["term_freqs"]:
+                df_counter[term] += 1
+        return df_counter, total_length / len(chunks)
+
+    @property
+    def embedder(self) -> CachedEmbedder:
+        if self._embedder is None:
+            self._embedder = CachedEmbedder("auto")
+        return self._embedder
+
+    def set_embedder(self, embedder: CachedEmbedder) -> None:
+        self._embedder = embedder
+        self._vectors = None
+        self._vector_ids = []
+
+    def embed_text_for(self, chunk: Dict) -> str:
+        """Text handed to the embedding model: context header + code body."""
+        return chunk.get("embed_text") or chunk["content"]
+
+    def ensure_vectors(self, *, flush: bool = True) -> None:
+        """Embed every chunk that is not already embedded. Cached on disk."""
+        if self._vectors is not None and len(self._vector_ids) == len(self.chunks):
+            return
+        if not self.chunks:
+            self._vectors = np.zeros((0, self.embedder.dim or 384), dtype=np.float32)
+            self._vector_ids = []
+            return
+
+        texts = [self.embed_text_for(chunk) for chunk in self.chunks]
+        self._vectors = self.embedder.encode(texts)
+        self._vector_ids = [chunk["id"] for chunk in self.chunks]
+        if flush:
+            self.embedder.flush()
+
+    @property
+    def vectors_ready(self) -> bool:
+        return self._vectors is not None and len(self._vector_ids) == len(self.chunks)
+
+    # ------------------------------------------------------------- scoring
+    def bm25_score(self, weighted_terms: Sequence[Tuple[str, float]], chunk: Dict) -> float:
+        if not self.chunks:
+            return 0.0
+
+        score = 0.0
+        total_docs = max(1, len(self.chunks))
+        avgdl = self.average_document_length or 1.0
+        doc_length = chunk["document_length"] or 1
+
+        for term, weight in weighted_terms:
+            freq = chunk["term_freqs"].get(term, 0)
+            if freq <= 0:
+                continue
+            doc_freq = self.doc_frequencies.get(term, 0)
+            idf = math.log(1 + (total_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+            denominator = freq + BM25_K1 * (1 - BM25_B + BM25_B * (doc_length / avgdl))
+            score += weight * idf * ((freq * (BM25_K1 + 1)) / denominator)
+
+        return score
+
+    @staticmethod
+    def fuzzy_score(query: str, chunk: Dict) -> float:
+        normalized_query = normalize_identifier(query)
+        if not normalized_query:
+            return 0.0
+        return SequenceMatcher(None, normalized_query, chunk["search_text"]).ratio()
+
+    def lexical_scores(self, query: str) -> Dict[str, float]:
+        """The production lexical scorer: BM25 plus overlap and fuzzy bonuses."""
+        weighted_terms = build_query_terms(query)
+        raw_terms = {term for term, _ in weighted_terms}
+        scores: Dict[str, float] = {}
+
+        for chunk in self.chunks:
+            bm25 = self.bm25_score(weighted_terms, chunk)
+            symbol_overlap = len(raw_terms & chunk["symbol_terms"])
+            path_overlap = len(raw_terms & chunk["path_terms"])
+            fuzzy = self.fuzzy_score(query, chunk)
+            score = bm25 + (symbol_overlap * 0.45) + (path_overlap * 0.22) + (fuzzy * 0.75)
+            if score > 0:
+                scores[chunk["id"]] = score
+
+        return scores
+
+    def vector_scores(self, query: str) -> Dict[str, float]:
+        self.ensure_vectors()
+        if self._vectors is None or self._vectors.size == 0:
+            return {}
+        query_vector = self.embedder.encode([query])[0]
+        norm = float(np.linalg.norm(query_vector))
+        if norm > 0:
+            query_vector = query_vector / norm
+        similarities = self._vectors @ query_vector
+        return {chunk_id: float(score) for chunk_id, score in zip(self._vector_ids, similarities)}
+
+    # -------------------------------------------------------------- search
+    def retrieve(self, query: str, config: RetrievalConfig, *, limit: Optional[int] = None) -> List[Dict]:
+        """Rank chunks for a query. Returns chunk dicts with a ``local_score`` added.
+
+        The LLM rerank step is *not* applied here; it is async and lives in the HTTP
+        layer. ``config.rerank`` only signals that a caller should apply it.
+        """
+        limit = limit or config.candidate_limit
+        if not self.chunks:
+            return []
+
+        lexical = self.lexical_scores(query) if config.use_lexical else {}
+        vector = self.vector_scores(query) if config.use_vector else {}
+
+        if config.use_lexical and config.use_vector:
+            if config.fusion == "weighted":
+                ordered = fuse_weighted(
+                    {"lexical": _min_max_normalize(lexical), "vector": _min_max_normalize(vector)},
+                    weights={"lexical": config.lexical_weight, "vector": config.vector_weight},
+                )
+            else:
+                ordered = reciprocal_rank_fusion(
+                    {
+                        "lexical": _ids_by_score(lexical),
+                        "vector": _ids_by_score(vector),
+                    },
+                    k=config.rrf_k,
+                    weights={"lexical": config.lexical_weight, "vector": config.vector_weight},
+                )
+        elif config.use_vector:
+            ordered = sorted(vector.items(), key=lambda item: (-item[1], item[0]))
+        else:
+            ordered = sorted(lexical.items(), key=lambda item: (-item[1], item[0]))
+
+        results: List[Dict] = []
+        for chunk_id, score in ordered[:limit]:
+            chunk = self._by_id.get(chunk_id)
+            if chunk is None:
+                continue
+            enriched = dict(chunk)
+            enriched["local_score"] = float(score)
+            enriched["lexical_score"] = float(lexical.get(chunk_id, 0.0))
+            enriched["vector_score"] = float(vector.get(chunk_id, 0.0))
+            results.append(enriched)
+
+        if not results:
+            # Preserve the original behaviour of returning *something* indexable.
+            return [{**chunk, "local_score": 0.0, "lexical_score": 0.0, "vector_score": 0.0} for chunk in self.chunks[:limit]]
+
+        return results
+
+    def get(self, chunk_id: str) -> Optional[Dict]:
+        return self._by_id.get(chunk_id)
+
+    def __len__(self) -> int:
+        return len(self.chunks)
+
+
+def _ids_by_score(scores: Dict[str, float]) -> List[str]:
+    return [chunk_id for chunk_id, _ in sorted(scores.items(), key=lambda item: (-item[1], item[0]))]
+
+
+def _min_max_normalize(scores: Dict[str, float]) -> Dict[str, float]:
+    """Scale scores to [0, 1]. Needed before any weighted addition is meaningful."""
+    if not scores:
+        return {}
+    values = list(scores.values())
+    low, high = min(values), max(values)
+    if high - low < 1e-12:
+        return {key: 1.0 for key in scores}
+    span = high - low
+    return {key: (value - low) / span for key, value in scores.items()}

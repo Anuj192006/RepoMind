@@ -22,3 +22,16 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Python
+.venv
+venv
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# RepoMind eval + caches
+eval/corpora/
+eval/results/
+.cache/
+.repomind_index/
