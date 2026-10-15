@@ -240,7 +240,7 @@ class SearchIndex:
         self.ensure_vectors()
         if self._vectors is None or self._vectors.size == 0:
             return {}
-        query_vector = self.embedder.encode([query])[0]
+        query_vector = self.embedder.encode_query(query)
         norm = float(np.linalg.norm(query_vector))
         if norm > 0:
             query_vector = query_vector / norm

@@ -1,15 +1,28 @@
-import ast
+"""RepoMind backend: HTTP layer.
+
+Retrieval itself lives in the modules beside this one:
+
+``indexer``       walks a repo and produces chunk documents
+``chunking``      tree-sitter chunking (python/js/ts) with context headers
+``search_index``  BM25 + vector scoring and the named retrieval configs
+``fusion``        Reciprocal Rank Fusion
+``git_index``     incremental, content-addressed re-indexing against a commit SHA
+``jobs``          the async index queue behind /api/index-jobs
+
+This module owns the FastAPI app, the Groq reranking call, and the single active
+:class:`SearchIndex` that serves requests.
+"""
+
+import asyncio
 import json
-import math
 import os
 import re
 import shutil
 import tempfile
+import time
 import zipfile
-from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -19,6 +32,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from indexer import build_index, is_ignored_directory, should_index_file
+from search_index import DEFAULT_CONFIG_NAME, SearchIndex, get_config
+from text_utils import get_language
 
 try:
     from dotenv import load_dotenv
@@ -74,6 +91,8 @@ def parse_allowed_origins() -> List[str]:
     return [origin.strip() for origin in raw_value.split(",") if origin.strip()]
 
 
+
+
 app = FastAPI(title="RepoMind Backend")
 allow_origins = parse_allowed_origins()
 app.add_middleware(
@@ -96,168 +115,37 @@ FINAL_RESULT_LIMIT = 8
 UPLOAD_TIMEOUT_SECONDS = 120
 GROQ_TIMEOUT_SECONDS = 45
 MAX_GROQ_CHUNK_CHARS = 1800
-MAX_FILE_SIZE_BYTES = 1_500_000
 
-IGNORED_FOLDERS = {
-    "node_modules",
-    ".git",
-    "dist",
-    "build",
-    "__pycache__",
-    ".next",
-    "venv",
-    "env",
-    ".vscode",
-    ".idea",
-    "coverage",
-    "images",
-    "image",
-    "assets",
-}
+# Which retrieval pipeline serves /api/search. "hybrid" fuses BM25 and vector ranks
+# with RRF; "bm25_only" is the pre-hybrid behaviour and needs no embedding provider.
+RETRIEVAL_CONFIG_NAME = os.getenv("REPOMIND_RETRIEVAL_CONFIG", DEFAULT_CONFIG_NAME)
+EMBEDDING_PROVIDER = os.getenv("REPOMIND_EMBEDDING_PROVIDER", "auto")
+CHUNKER = os.getenv("REPOMIND_CHUNKER", "ast")
 
-IGNORED_FILES = {
-    "package-lock.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-}
 
-SUPPORTED_EXTENSIONS = {
-    ".js",
-    ".jsx",
-    ".ts",
-    ".tsx",
-    ".mjs",
-    ".cjs",
-    ".mts",
-    ".cts",
-    ".py",
-    ".cpp",
-    ".c",
-    ".h",
-    ".hpp",
-    ".java",
-    ".go",
-    ".rs",
-    ".html",
-    ".css",
-    ".scss",
-    ".json",
-    ".md",
-    ".yml",
-    ".yaml",
-    ".sql",
-    ".sh",
-}
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
-STOPWORDS = {
-    "the",
-    "and",
-    "for",
-    "with",
-    "from",
-    "into",
-    "this",
-    "that",
-    "true",
-    "false",
-    "null",
-    "undefined",
-    "const",
-    "let",
-    "var",
-    "function",
-    "class",
-    "return",
-    "await",
-    "async",
-    "public",
-    "private",
-    "protected",
-    "static",
-    "final",
-    "void",
-    "new",
-    "self",
-    "super",
-    "req",
-    "res",
-    "next",
-    "where",
-    "which",
-    "that",
-}
 
-RESERVED_KEYWORDS = {
-    "if",
-    "for",
-    "while",
-    "switch",
-    "catch",
-    "return",
-    "else",
-    "try",
-    "do",
-}
-
-ROUTE_METHODS = ("get", "post", "put", "patch", "delete", "options", "head")
-QUERY_EXPANSIONS = {
-    "login": ["auth", "signin", "token", "credential", "session"],
-    "authentication": ["auth", "login", "jwt", "token", "session", "credential"],
-    "auth": ["authentication", "login", "jwt", "token", "session"],
-    "api": ["endpoint", "request", "fetch", "axios", "http", "route"],
-    "fetch": ["load", "query", "request", "api", "axios", "db"],
-    "data": ["fetch", "load", "query", "db", "database", "select"],
-    "payment": ["billing", "charge", "stripe", "checkout", "invoice", "transaction"],
-    "dashboard": ["analytics", "stats", "summary", "overview"],
-    "navbar": ["nav", "navigation", "header", "menu"],
-    "component": ["react", "jsx", "tsx", "render", "ui"],
-    "renders": ["render", "return", "component", "jsx"],
-}
-
-indexed_chunks: List[Dict] = []
-doc_frequencies: Counter = Counter()
-average_document_length = 0.0
-current_repo_path = DEFAULT_FIXTURES_PATH
+# The one index that serves requests, plus the state the UI polls.
+ACTIVE_INDEX = SearchIndex()
 active_temp_dir: Optional[Path] = None
+retrieval_config = get_config(RETRIEVAL_CONFIG_NAME, chunker=CHUNKER)
+vector_status = {"enabled": retrieval_config.use_vector, "provider": None, "error": None}
+
 index_state = {
     "status": "idle",
     "message": "Waiting to index a repository.",
     "repo_path": str(DEFAULT_FIXTURES_PATH),
+    "commit_sha": None,
     "started_at": None,
     "completed_at": None,
     "chunk_count": 0,
 }
 
 
-JS_ROUTE_PATTERN = re.compile(
-    r"^\s*(?:app|router)\.(get|post|put|patch|delete|options|head)\s*\(\s*['\"`]([^'\"`]+)['\"`]"
-)
-JS_CLASS_PATTERN = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z_$][\w$]*)\b")
-JS_FUNCTION_PATTERN = re.compile(
-    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\("
-)
-JS_ARROW_PATTERN = re.compile(
-    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
-)
-JS_METHOD_PATTERN = re.compile(r"^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^;]*\)\s*\{")
-
-GO_FUNCTION_PATTERN = re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-GO_TYPE_PATTERN = re.compile(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface)\b")
-
-RUST_FUNCTION_PATTERN = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-RUST_STRUCT_PATTERN = re.compile(r"^\s*(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-RUST_IMPL_PATTERN = re.compile(r"^\s*impl(?:<[^>]+>)?\s+([A-Za-z_][A-Za-z0-9_:<>]*)")
-
-C_LIKE_CLASS_PATTERN = re.compile(
-    r"^\s*(?:public\s+|private\s+|protected\s+)?(?:static\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-C_LIKE_FUNCTION_PATTERN = re.compile(
-    r"^\s*(?:template\s*<[^>]+>\s*)?(?:[\w:\<\>\[\],~*&]+\s+)+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*\)\s*(?:const\s*)?\{"
-)
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+def active_repo_path() -> Path:
+    return ACTIVE_INDEX.repo_path or DEFAULT_FIXTURES_PATH
 
 
 def update_index_state(
@@ -266,6 +154,7 @@ def update_index_state(
     message: Optional[str] = None,
     repo_path: Optional[Path] = None,
     chunk_count: Optional[int] = None,
+    commit_sha: Optional[str] = None,
 ) -> None:
     index_state["status"] = status
     if message is not None:
@@ -274,6 +163,8 @@ def update_index_state(
         index_state["repo_path"] = str(repo_path)
     if chunk_count is not None:
         index_state["chunk_count"] = chunk_count
+    if commit_sha is not None:
+        index_state["commit_sha"] = commit_sha
 
     if status == "indexing":
         index_state["started_at"] = utc_now_iso()
@@ -290,503 +181,99 @@ def cleanup_temp_repo() -> None:
     active_temp_dir = None
 
 
-def is_ignored_directory(name: str) -> bool:
-    return name.lower() in IGNORED_FOLDERS
+def prepare_vectors(index: SearchIndex) -> None:
+    """Embed the index up front so the first query is not the one that pays for it.
 
+    A failure here is never fatal: the search path degrades to lexical-only and the
+    reason is surfaced on /api/health.
+    """
+    if not retrieval_config.use_vector:
+        return
+    try:
+        from embeddings import CachedEmbedder
 
-def should_index_file(path: Path) -> bool:
-    return (
-        path.is_file()
-        and path.name not in IGNORED_FILES
-        and path.suffix.lower() in SUPPORTED_EXTENSIONS
-        and path.stat().st_size <= MAX_FILE_SIZE_BYTES
-    )
-
-
-def get_language(filename: str) -> str:
-    ext = Path(filename).suffix.lower()
-    mapping = {
-        ".ts": "typescript",
-        ".tsx": "typescript",
-        ".mts": "typescript",
-        ".cts": "typescript",
-        ".js": "javascript",
-        ".jsx": "javascript",
-        ".mjs": "javascript",
-        ".cjs": "javascript",
-        ".cpp": "cpp",
-        ".c": "cpp",
-        ".h": "cpp",
-        ".hpp": "cpp",
-        ".py": "python",
-        ".java": "java",
-        ".go": "go",
-        ".rs": "rust",
-        ".html": "html",
-        ".css": "css",
-        ".scss": "css",
-        ".json": "json",
-        ".md": "markdown",
-        ".sql": "sql",
-        ".sh": "shell",
-        ".yml": "yaml",
-        ".yaml": "yaml",
-    }
-    return mapping.get(ext, "text")
-
-
-def normalize_identifier(value: str) -> str:
-    value = value.replace("\\", " ").replace("/", " ").replace(".", " ").replace("-", " ").replace("_", " ")
-    value = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value)
-    value = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", value)
-    value = re.sub(r"\s+", " ", value)
-    return value.strip().lower()
-
-
-def tokenize(value: str) -> List[str]:
-    normalized = normalize_identifier(value)
-    return [token for token in re.findall(r"[a-z0-9]+", normalized) if token and token not in STOPWORDS]
-
-
-def unique_preserving_order(items: List[str]) -> List[str]:
-    seen = set()
-    unique_items = []
-
-    for item in items:
-        if item in seen:
-            continue
-        seen.add(item)
-        unique_items.append(item)
-
-    return unique_items
-
-
-def extract_identifiers(text: str, limit: int = 80) -> List[str]:
-    identifiers = re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text)
-    expanded: List[str] = []
-
-    for identifier in identifiers:
-        expanded.extend(tokenize(identifier))
-
-    filtered = [token for token in expanded if token not in RESERVED_KEYWORDS]
-    return unique_preserving_order(filtered)[:limit]
-
-
-def build_preview(content: str, max_lines: int = 8, max_chars: int = 420) -> str:
-    trimmed_lines = content.strip().splitlines()[:max_lines]
-    preview = "\n".join(trimmed_lines).strip()
-    if len(preview) > max_chars:
-        preview = preview[: max_chars - 3].rstrip() + "..."
-    return preview
-
-
-def build_query_terms(query: str) -> List[Tuple[str, float]]:
-    original_terms = tokenize(query)
-    weighted_terms: List[Tuple[str, float]] = []
-    seen = set()
-
-    for term in original_terms:
-        if term not in seen:
-            weighted_terms.append((term, 1.0))
-            seen.add(term)
-
-        for expanded in QUERY_EXPANSIONS.get(term, []):
-            if expanded not in seen:
-                weighted_terms.append((expanded, 0.6))
-                seen.add(expanded)
-
-    return weighted_terms
-
-
-def make_chunk(
-    relative_path: str,
-    language: str,
-    content_lines: List[str],
-    symbol_name: Optional[str],
-    symbol_kind: str,
-    start_line: int,
-    end_line: int,
-) -> Dict:
-    start_line = max(1, start_line)
-    end_line = max(start_line, end_line)
-    chunk_text = "\n".join(content_lines[start_line - 1 : end_line]).strip()
-    file_name = Path(relative_path).name
-    preview = build_preview(chunk_text)
-
-    path_terms = tokenize(relative_path)
-    symbol_terms = tokenize(symbol_name or "")
-    identifier_terms = extract_identifiers(chunk_text, limit=50)
-    all_terms = path_terms + symbol_terms + identifier_terms + tokenize(preview)
-    term_freqs = Counter(all_terms)
-    document_length = sum(term_freqs.values()) or 1
-
-    return {
-        "id": f"{relative_path}:{start_line}-{end_line}:{symbol_name or symbol_kind}",
-        "file_name": file_name,
-        "path": relative_path,
-        "content": chunk_text,
-        "language": language,
-        "symbol_name": symbol_name,
-        "symbol_kind": symbol_kind,
-        "start_line": start_line,
-        "end_line": end_line,
-        "preview": preview,
-        "path_terms": set(path_terms),
-        "symbol_terms": set(symbol_terms),
-        "term_freqs": term_freqs,
-        "document_length": document_length,
-        "search_text": normalize_identifier(" ".join([
-            relative_path,
-            symbol_name or "",
-            symbol_kind,
-            preview,
-        ])),
-    }
-
-
-def dedupe_chunks(chunks: List[Dict]) -> List[Dict]:
-    unique_chunks: Dict[Tuple[int, int, Optional[str], str], Dict] = {}
-
-    for chunk in chunks:
-        key = (
-            chunk["start_line"],
-            chunk["end_line"],
-            chunk.get("symbol_name"),
-            chunk["symbol_kind"],
+        index.set_embedder(CachedEmbedder(EMBEDDING_PROVIDER))
+        started = time.perf_counter()
+        index.ensure_vectors()
+        vector_status.update(
+            {
+                "enabled": True,
+                "provider": index.embedder.name,
+                "error": None,
+                "embed_seconds": round(time.perf_counter() - started, 2),
+            }
         )
-        if key not in unique_chunks:
-            unique_chunks[key] = chunk
+    except Exception as exc:  # pragma: no cover - depends on optional deps
+        vector_status.update({"enabled": False, "provider": None, "error": str(exc)})
+        print(f"Vector retrieval unavailable, falling back to lexical only: {exc}")
 
-    return sorted(
-        unique_chunks.values(),
-        key=lambda chunk: (chunk["start_line"], chunk["end_line"], chunk.get("symbol_name") or ""),
+
+def effective_config():
+    """The retrieval config actually usable right now."""
+    if retrieval_config.use_vector and not vector_status.get("enabled"):
+        return get_config("bm25_only", chunker=retrieval_config.chunker)
+    return retrieval_config
+
+
+def index_repository(path: Path, *, reason: str = "manual", commit_sha: Optional[str] = None) -> None:
+    path = Path(path)
+    update_index_state(
+        "indexing",
+        message=f"Parsing and indexing {path.name} for AI search...",
+        repo_path=path,
+        chunk_count=0,
     )
-
-
-def find_brace_block_end(lines: List[str], start_index: int) -> int:
-    brace_balance = 0
-    saw_opening_brace = False
-
-    for index in range(start_index, len(lines)):
-        line = lines[index]
-        open_count = line.count("{")
-        close_count = line.count("}")
-
-        if open_count:
-            saw_opening_brace = True
-
-        if saw_opening_brace:
-            brace_balance += open_count - close_count
-            if brace_balance <= 0:
-                return index + 1
-        elif index > start_index and line.rstrip().endswith(";"):
-            return index + 1
-
-    return len(lines)
-
-
-def classify_js_symbol(symbol_name: Optional[str], relative_path: str, content: str, base_kind: str) -> str:
-    if base_kind == "route_handler":
-        return base_kind
-    if base_kind == "class":
-        return "class"
-
-    name = symbol_name or ""
-
-    if name.startswith("use") and len(name) > 3 and name[3].isupper():
-        return "hook"
-
-    if name[:1].isupper() or re.search(r"return\s*\(\s*<", content):
-        return "component"
-
-    if "/api/" in relative_path or "\\api\\" in relative_path or re.search(r"\b(req|request)\b.*\b(res|response)\b", content):
-        return "api_function"
-
-    if "utils" in relative_path or "helpers" in relative_path:
-        return "utility_function"
-
-    return "function"
-
-
-def extract_python_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
-    lines = content.splitlines()
-    chunks: List[Dict] = []
 
     try:
-        tree = ast.parse(content)
-    except SyntaxError:
-        return chunks
-
-    parent_map: Dict[ast.AST, ast.AST] = {}
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            parent_map[child] = parent
-
-    nodes: List[ast.AST] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if getattr(node, "lineno", None) and getattr(node, "end_lineno", None):
-                nodes.append(node)
-
-    nodes.sort(key=lambda node: (node.lineno, node.end_lineno))  # type: ignore[attr-defined]
-
-    for node in nodes:
-        parent = parent_map.get(node)
-        symbol_kind = "class"
-        symbol_name = getattr(node, "name", None)
-
-        if isinstance(node, ast.ClassDef):
-            symbol_kind = "class"
-        else:
-            symbol_kind = "method" if isinstance(parent, ast.ClassDef) else "function"
-            decorators = []
-            for decorator in getattr(node, "decorator_list", []):
-                if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
-                    decorators.append(decorator.func.attr.lower())
-                elif isinstance(decorator, ast.Attribute):
-                    decorators.append(decorator.attr.lower())
-            if any(decorator in ROUTE_METHODS for decorator in decorators):
-                symbol_kind = "route_handler"
-            elif "api" in relative_path.replace("\\", "/").split("/"):
-                symbol_kind = "api_function"
-
-        chunks.append(
-            make_chunk(
-                relative_path,
-                language,
-                lines,
-                symbol_name,
-                symbol_kind,
-                node.lineno,  # type: ignore[attr-defined]
-                node.end_lineno,  # type: ignore[attr-defined]
-            )
+        build_index(path, chunker=CHUNKER, index=ACTIVE_INDEX, commit_sha=commit_sha)
+        prepare_vectors(ACTIVE_INDEX)
+        update_index_state(
+            "ready",
+            message=f"Indexed {len(ACTIVE_INDEX)} chunks for AI reranking.",
+            repo_path=path,
+            chunk_count=len(ACTIVE_INDEX),
+            commit_sha=commit_sha,
         )
-
-    return dedupe_chunks(chunks)
-
-
-def extract_javascript_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
-    lines = content.splitlines()
-    chunks: List[Dict] = []
-
-    for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        base_kind: Optional[str] = None
-
-        route_match = JS_ROUTE_PATTERN.match(line)
-        if route_match:
-            method, route_path = route_match.groups()
-            symbol_name = f"{method.upper()} {route_path}"
-            base_kind = "route_handler"
-        else:
-            for pattern, candidate_kind in (
-                (JS_CLASS_PATTERN, "class"),
-                (JS_FUNCTION_PATTERN, "function"),
-                (JS_ARROW_PATTERN, "function"),
-                (JS_METHOD_PATTERN, "method"),
-            ):
-                match = pattern.match(line)
-                if not match:
-                    continue
-                candidate_name = match.group(1)
-                if candidate_name in RESERVED_KEYWORDS:
-                    continue
-                symbol_name = candidate_name
-                base_kind = candidate_kind
-                break
-
-        if not base_kind:
-            continue
-
-        end_line = find_brace_block_end(lines, index)
-        symbol_kind = classify_js_symbol(
-            symbol_name,
-            relative_path,
-            "\n".join(lines[index:end_line]),
-            base_kind,
+    except Exception as exc:
+        update_index_state(
+            "error",
+            message=f"Failed to index repository: {exc}",
+            repo_path=path,
         )
-        chunks.append(
-            make_chunk(
-                relative_path,
-                language,
-                lines,
-                symbol_name,
-                symbol_kind,
-                index + 1,
-                end_line,
-            )
-        )
+        raise
 
-    return dedupe_chunks(chunks)
+    print(
+        f"Indexed {len(ACTIVE_INDEX)} chunks from {path} "
+        f"using {effective_config().describe()} ({reason})"
+    )
 
 
-def extract_go_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
-    lines = content.splitlines()
-    chunks: List[Dict] = []
-
-    for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        symbol_kind: Optional[str] = None
-
-        function_match = GO_FUNCTION_PATTERN.match(line)
-        type_match = GO_TYPE_PATTERN.match(line)
-
-        if function_match:
-            symbol_name = function_match.group(1)
-            symbol_kind = "function"
-        elif type_match:
-            symbol_name = type_match.group(1)
-            symbol_kind = "class"
-        else:
-            continue
-
-        end_line = find_brace_block_end(lines, index)
-        chunks.append(
-            make_chunk(
-                relative_path,
-                language,
-                lines,
-                symbol_name,
-                symbol_kind,
-                index + 1,
-                end_line,
-            )
-        )
-
-    return dedupe_chunks(chunks)
+def get_local_candidates(query: str, limit: int = LOCAL_CANDIDATE_LIMIT) -> List[Dict]:
+    return ACTIVE_INDEX.retrieve(query, effective_config(), limit=limit)
 
 
-def extract_rust_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
-    lines = content.splitlines()
-    chunks: List[Dict] = []
+def local_reason(query: str, chunk: Dict) -> str:
+    from search_index import build_query_terms
 
-    for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        symbol_kind: Optional[str] = None
+    query_terms = {term for term, _ in build_query_terms(query)}
+    symbol_overlap = query_terms & chunk["symbol_terms"]
+    path_overlap = query_terms & chunk["path_terms"]
 
-        for pattern, kind in (
-            (RUST_FUNCTION_PATTERN, "function"),
-            (RUST_STRUCT_PATTERN, "class"),
-            (RUST_IMPL_PATTERN, "class"),
-        ):
-            match = pattern.match(line)
-            if not match:
-                continue
-            symbol_name = match.group(1)
-            symbol_kind = kind
-            break
-
-        if not symbol_kind:
-            continue
-
-        end_line = find_brace_block_end(lines, index)
-        chunks.append(
-            make_chunk(
-                relative_path,
-                language,
-                lines,
-                symbol_name,
-                symbol_kind,
-                index + 1,
-                end_line,
-            )
-        )
-
-    return dedupe_chunks(chunks)
+    if symbol_overlap:
+        return f"Local match from symbol overlap: {', '.join(sorted(symbol_overlap))}."
+    if path_overlap:
+        return f"Local match from file path overlap: {', '.join(sorted(path_overlap))}."
+    if chunk.get("vector_score", 0.0) > 0:
+        return f"Semantic match (cosine {chunk['vector_score']:.2f}) before AI reranking."
+    return "Closest local code match before AI reranking."
 
 
-def extract_c_like_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
-    lines = content.splitlines()
-    chunks: List[Dict] = []
+def confidence_from_local_score(score: float, best_score: float) -> float:
+    if best_score <= 0:
+        return 0.12
 
-    for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        symbol_kind: Optional[str] = None
-
-        for pattern, kind in (
-            (C_LIKE_CLASS_PATTERN, "class"),
-            (C_LIKE_FUNCTION_PATTERN, "function"),
-        ):
-            match = pattern.match(line)
-            if not match:
-                continue
-            symbol_name = match.group(1)
-            if symbol_name in RESERVED_KEYWORDS:
-                symbol_name = None
-                continue
-            symbol_kind = kind
-            break
-
-        if not symbol_kind or not symbol_name:
-            continue
-
-        end_line = find_brace_block_end(lines, index)
-        chunks.append(
-            make_chunk(
-                relative_path,
-                language,
-                lines,
-                symbol_name,
-                symbol_kind,
-                index + 1,
-                end_line,
-            )
-        )
-
-    return dedupe_chunks(chunks)
-
-
-def extract_fallback_chunk(content: str, relative_path: str, language: str) -> List[Dict]:
-    lines = content.splitlines()
-    if not lines:
-        return []
-    return [
-        make_chunk(
-            relative_path,
-            language,
-            lines,
-            Path(relative_path).stem,
-            "file",
-            1,
-            len(lines),
-        )
-    ]
-
-
-def extract_chunks(relative_path: str, content: str) -> List[Dict]:
-    language = get_language(relative_path)
-    suffix = Path(relative_path).suffix.lower()
-
-    if suffix == ".py":
-        chunks = extract_python_chunks(content, relative_path, language)
-    elif suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}:
-        chunks = extract_javascript_chunks(content, relative_path, language)
-    elif suffix == ".go":
-        chunks = extract_go_chunks(content, relative_path, language)
-    elif suffix == ".rs":
-        chunks = extract_rust_chunks(content, relative_path, language)
-    elif suffix in {".cpp", ".c", ".h", ".hpp", ".java"}:
-        chunks = extract_c_like_chunks(content, relative_path, language)
-    else:
-        chunks = []
-
-    return chunks or extract_fallback_chunk(content, relative_path, language)
-
-
-def prepare_lexical_index(chunks: List[Dict]) -> Tuple[Counter, float]:
-    if not chunks:
-        return Counter(), 0.0
-
-    df_counter: Counter = Counter()
-    total_length = 0
-
-    for chunk in chunks:
-        total_length += chunk["document_length"]
-        for term in chunk["term_freqs"]:
-            df_counter[term] += 1
-
-    average_length = total_length / len(chunks)
-    return df_counter, average_length
+    normalized = max(0.0, min(1.0, score / best_score))
+    return max(0.12, min(0.72, 0.18 + normalized * 0.54))
 
 
 def build_repo_tree(path: Path, base_path: Path) -> List[dict]:
@@ -819,137 +306,6 @@ def build_repo_tree(path: Path, base_path: Path) -> List[dict]:
         print(f"Error building tree for {path}: {exc}")
 
     return tree
-
-
-def index_repository(path: Path, *, reason: str = "manual") -> None:
-    global indexed_chunks, doc_frequencies, average_document_length, current_repo_path
-
-    path = Path(path)
-    update_index_state(
-        "indexing",
-        message=f"Parsing and indexing {path.name} for AI search...",
-        repo_path=path,
-        chunk_count=0,
-    )
-
-    all_chunks: List[Dict] = []
-
-    try:
-        for root, dirs, files in os.walk(path):
-            dirs[:] = [directory for directory in dirs if not is_ignored_directory(directory)]
-            root_path = Path(root)
-
-            for file_name in files:
-                file_path = root_path / file_name
-                if not should_index_file(file_path):
-                    continue
-
-                relative_path = file_path.relative_to(path).as_posix()
-
-                try:
-                    content = file_path.read_text(encoding="utf-8", errors="ignore")
-                except Exception as exc:
-                    print(f"Error reading {file_path}: {exc}")
-                    continue
-
-                for chunk in extract_chunks(relative_path, content):
-                    if chunk["content"]:
-                        all_chunks.append(chunk)
-
-        doc_frequencies, average_document_length = prepare_lexical_index(all_chunks)
-        indexed_chunks = all_chunks
-        current_repo_path = path
-        update_index_state(
-            "ready",
-            message=f"Indexed {len(all_chunks)} chunks for AI reranking.",
-            repo_path=path,
-            chunk_count=len(all_chunks),
-        )
-    except Exception as exc:
-        update_index_state(
-            "error",
-            message=f"Failed to index repository: {exc}",
-            repo_path=path,
-        )
-        raise
-
-    print(f"Indexed {len(indexed_chunks)} chunks from {path} using local candidate retrieval ({reason})")
-
-
-def bm25_score(weighted_terms: List[Tuple[str, float]], chunk: Dict) -> float:
-    if not indexed_chunks:
-        return 0.0
-
-    score = 0.0
-    total_docs = max(1, len(indexed_chunks))
-    avgdl = average_document_length or 1.0
-    k1 = 1.5
-    b = 0.75
-    doc_length = chunk["document_length"] or 1
-
-    for term, weight in weighted_terms:
-        freq = chunk["term_freqs"].get(term, 0)
-        if freq <= 0:
-            continue
-
-        doc_freq = doc_frequencies.get(term, 0)
-        idf = math.log(1 + (total_docs - doc_freq + 0.5) / (doc_freq + 0.5))
-        denominator = freq + k1 * (1 - b + b * (doc_length / avgdl))
-        score += weight * idf * ((freq * (k1 + 1)) / denominator)
-
-    return score
-
-
-def fuzzy_score(query: str, chunk: Dict) -> float:
-    normalized_query = normalize_identifier(query)
-    if not normalized_query:
-        return 0.0
-    return SequenceMatcher(None, normalized_query, chunk["search_text"]).ratio()
-
-
-def local_reason(query: str, chunk: Dict) -> str:
-    query_terms = {term for term, _ in build_query_terms(query)}
-    symbol_overlap = query_terms & chunk["symbol_terms"]
-    path_overlap = query_terms & chunk["path_terms"]
-
-    if symbol_overlap:
-        return f"Local match from symbol overlap: {', '.join(sorted(symbol_overlap))}."
-    if path_overlap:
-        return f"Local match from file path overlap: {', '.join(sorted(path_overlap))}."
-    return "Closest local code match before AI reranking."
-
-
-def confidence_from_local_score(score: float, best_score: float) -> float:
-    if best_score <= 0:
-        return 0.12
-
-    normalized = max(0.0, min(1.0, score / best_score))
-    return max(0.12, min(0.72, 0.18 + normalized * 0.54))
-
-
-def get_local_candidates(query: str, limit: int = LOCAL_CANDIDATE_LIMIT) -> List[Dict]:
-    if not indexed_chunks:
-        return []
-
-    weighted_terms = build_query_terms(query)
-    raw_query_terms = {term for term, _ in weighted_terms}
-    ranked = []
-
-    for chunk in indexed_chunks:
-        bm25 = bm25_score(weighted_terms, chunk)
-        symbol_overlap = len(raw_query_terms & chunk["symbol_terms"])
-        path_overlap = len(raw_query_terms & chunk["path_terms"])
-        fuzzy = fuzzy_score(query, chunk)
-        score = bm25 + (symbol_overlap * 0.45) + (path_overlap * 0.22) + (fuzzy * 0.75)
-        if score > 0:
-            ranked.append({**chunk, "local_score": score})
-
-    if not ranked:
-        fallback = [{**chunk, "local_score": 0.0} for chunk in indexed_chunks[:limit]]
-        return fallback
-
-    ranked.sort(key=lambda chunk: chunk["local_score"], reverse=True)
-    return ranked[:limit]
 
 
 def build_candidate_payload(candidates: List[Dict]) -> List[Dict]:
@@ -1191,9 +547,11 @@ async def startup_event():
 async def health():
     return {
         "status": "healthy" if index_state["status"] != "error" else "degraded",
-        "indexed_chunks": len(indexed_chunks),
-        "repo_path": str(current_repo_path),
-        "search_architecture": "local-candidates-plus-groq-rerank",
+        "indexed_chunks": len(ACTIVE_INDEX),
+        "repo_path": str(active_repo_path()),
+        "search_architecture": effective_config().describe(),
+        "retrieval_config": effective_config().name,
+        "vector_search": vector_status,
         "groq_model": GROQ_MODEL,
         "index_status": index_state,
     }
@@ -1202,13 +560,14 @@ async def health():
 @app.get("/api/tree")
 @app.get("/tree")
 async def get_tree():
-    return build_repo_tree(current_repo_path, current_repo_path)
+    root = active_repo_path()
+    return build_repo_tree(root, root)
 
 
 @app.get("/api/file-content")
 @app.get("/file-content")
 async def get_file_content(path: str):
-    full_path = current_repo_path / path
+    full_path = active_repo_path() / path
     if not full_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -1254,7 +613,7 @@ async def upload_repo(file: UploadFile = FastAPIFile(...)):
         active_temp_dir = temp_dir
         return {
             "message": "Repository indexed successfully.",
-            "chunk_count": len(indexed_chunks),
+            "chunk_count": len(ACTIVE_INDEX),
         }
     except Exception as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -1276,7 +635,7 @@ async def search(query: SearchQuery):
     if not user_query:
         return SearchResponse(results=[], message="Enter a search query.")
 
-    if not indexed_chunks:
+    if not len(ACTIVE_INDEX):
         return SearchResponse(results=[], message="No repository indexed.")
 
     candidates = get_local_candidates(user_query, limit=LOCAL_CANDIDATE_LIMIT)

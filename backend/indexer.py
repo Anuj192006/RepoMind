@@ -239,6 +239,8 @@ def build_index(
 ) -> SearchIndex:
     repo_path = Path(repo_path)
     chunks = build_chunks(repo_path, chunker=chunker)
-    target = index or SearchIndex()
+    # `index or SearchIndex()` would be wrong: an empty SearchIndex is falsy via
+    # __len__, so a caller's fresh index would be silently replaced.
+    target = index if index is not None else SearchIndex()
     target.set_chunks(chunks, repo_path=repo_path, commit_sha=commit_sha)
     return target

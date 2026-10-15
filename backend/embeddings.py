@@ -116,7 +116,11 @@ class SentenceTransformerProvider(EmbeddingProvider):
                     from sentence_transformers import SentenceTransformer
 
                     self._model = SentenceTransformer(self.model_name)
-                    self.dim = int(self._model.get_sentence_embedding_dimension())
+                    # Renamed in sentence-transformers 6; keep both paths working.
+                    getter = getattr(self._model, "get_embedding_dimension", None) or (
+                        self._model.get_sentence_embedding_dimension
+                    )
+                    self.dim = int(getter())
         return self._model
 
     def encode(self, texts: Sequence[str]) -> np.ndarray:
@@ -255,7 +259,17 @@ class CachedEmbedder:
         return self.provider.dim
 
     def encode(self, texts: Sequence[str]) -> np.ndarray:
+        """Cached: used for corpus chunks, which are re-encoded across runs."""
         return self.cache.encode(texts)
+
+    def encode_query(self, text: str) -> np.ndarray:
+        """Uncached, deliberately.
+
+        Caching a query vector would make the second measurement of the same query
+        ~15x faster than the first and report a latency no real user ever sees. A
+        query is one short encode, so there is nothing worth caching here anyway.
+        """
+        return self.provider.encode([text])[0]
 
     def encode_one(self, text: str) -> np.ndarray:
         return self.encode([text])[0]
