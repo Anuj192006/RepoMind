@@ -33,7 +33,18 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from git_index import (
+    ChangeSet,
+    GitError,
+    IncrementalIndexer,
+    commit_exists,
+    diff_changeset,
+    full_index,
+    is_git_repo,
+    resolve_sha,
+)
 from indexer import build_index, is_ignored_directory, should_index_file
+from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
 from search_index import DEFAULT_CONFIG_NAME, SearchIndex, get_config
 from text_utils import get_language
 
@@ -541,6 +552,16 @@ async def startup_event():
     if DEFAULT_FIXTURES_PATH.exists():
         index_repository(DEFAULT_FIXTURES_PATH, reason="startup")
 
+    # Any job still marked running belongs to a worker that died; re-queue it.
+    resumed = await index_queue.start()
+    if resumed:
+        print(f"Resumed {len(resumed)} interrupted index job(s): {', '.join(resumed)}")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await index_queue.stop()
+
 
 @app.get("/api/health")
 @app.get("/health")
@@ -567,7 +588,12 @@ async def get_tree():
 @app.get("/api/file-content")
 @app.get("/file-content")
 async def get_file_content(path: str):
-    full_path = active_repo_path() / path
+    root = active_repo_path().resolve()
+    # `root / path` alone lets `?path=../../etc/passwd` escape the indexed repo, so
+    # resolve first and require the result to stay inside the root.
+    full_path = (root / path).resolve()
+    if not full_path.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="Path escapes the indexed repository")
     if not full_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -671,6 +697,228 @@ async def search(query: SearchQuery):
         used_ai=used_ai,
         ai_error=ai_error,
     )
+
+
+
+# ----------------------------------------------------------------------------------
+# Async index jobs
+# ----------------------------------------------------------------------------------
+
+INDEX_STATE_DIR = Path(os.getenv("REPOMIND_STATE_DIR", str(PROJECT_ROOT / JOB_STATE_DIR_NAME)))
+INDEX_BATCH_SIZE = int(os.getenv("REPOMIND_INDEX_BATCH", "25"))
+
+
+def allowed_index_roots() -> List[Path]:
+    """Directories a caller may ask the server to index.
+
+    ``repoPath`` is attacker-controlled input in any deployment that is not purely
+    local, and the indexed root is also what /api/file-content reads from. Rather
+    than indexing any absolute path, restrict it: the project itself, the system temp
+    dir (where uploads land), and whatever REPOMIND_ALLOWED_INDEX_ROOTS lists.
+    """
+    roots = [PROJECT_ROOT.resolve(), Path(tempfile.gettempdir()).resolve()]
+    extra = os.getenv("REPOMIND_ALLOWED_INDEX_ROOTS", "").strip()
+    if extra:
+        roots.extend(Path(entry).expanduser().resolve() for entry in extra.split(os.pathsep) if entry.strip())
+    return roots
+
+
+def resolve_index_target(raw_path: Optional[str]) -> Path:
+    if not raw_path:
+        return active_repo_path().resolve()
+
+    candidate = Path(raw_path).expanduser().resolve()
+    if not candidate.is_dir():
+        raise HTTPException(status_code=400, detail=f"Not a directory: {candidate}")
+
+    roots = allowed_index_roots()
+    if not any(candidate == root or candidate.is_relative_to(root) for root in roots):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "repoPath is outside the allowed index roots. "
+                "Set REPOMIND_ALLOWED_INDEX_ROOTS to permit it."
+            ),
+        )
+    return candidate
+
+
+class IndexJobRequest(BaseModel):
+    repoPath: Optional[str] = None
+    targetSha: Optional[str] = None
+    baseSha: Optional[str] = None
+    mode: str = "auto"  # "auto" | "full" | "incremental"
+    force: bool = False
+
+
+def run_index_job(job: IndexJob, report) -> Dict[str, object]:
+    """Worker body. Runs on a thread; must not touch the event loop.
+
+    Progress is reported after each batch of paths so an interrupted job can resume
+    from ``pending_paths`` rather than starting over.
+    """
+    repo_path = Path(job.repo_path)
+
+    if job.kind == "full":
+        report([], [], f"Full index of {repo_path.name}...")
+        index, stats = full_index(repo_path, chunker=job.chunker, index=ACTIVE_INDEX, embed=False)
+        prepare_vectors(index)
+        update_index_state(
+            "ready",
+            message=f"Indexed {len(index)} chunks.",
+            repo_path=repo_path,
+            chunk_count=len(index),
+            commit_sha=stats.get("commit_sha"),
+        )
+        return {
+            "chunks_total": len(index),
+            "chunks_embedded": len(index) if vector_status.get("enabled") else 0,
+            "chunks_vector_reused": 0,
+            "commit_sha": stats.get("commit_sha"),
+            "kind": "full",
+        }
+
+    # --- incremental ---------------------------------------------------------
+    changes = diff_changeset(repo_path, job.base_sha, job.target_sha)
+    indexer = IncrementalIndexer(ACTIVE_INDEX, chunker=job.chunker)
+
+    # A resumed job keeps whatever it had left; a fresh one starts from the diff.
+    pending = list(job.pending_paths) if job.processed_paths or job.pending_paths else changes.paths_to_chunk
+    processed = list(job.processed_paths)
+
+    totals: Dict[str, int] = {
+        "chunks_removed": 0,
+        "chunks_added": 0,
+        "chunks_embedded": 0,
+        "chunks_vector_reused": 0,
+        "chunks_content_unchanged": 0,
+        "files_rechunked": 0,
+    }
+
+    # Deletions and renames-away are applied once, up front: they are not per-path
+    # work and must not be re-applied on resume.
+    if not processed:
+        dropped = [path for path in changes.paths_to_drop if path not in set(changes.paths_to_chunk)]
+        if dropped:
+            removed_ids = indexer.chunk_ids_for_paths(dropped)
+            if removed_ids:
+                stats = ACTIVE_INDEX.apply_delta(removed_ids=removed_ids, commit_sha=job.target_sha)
+                totals["chunks_removed"] += int(stats["chunks_removed"])
+
+    report(processed, pending, f"{len(pending)} changed files to re-chunk.")
+
+    while pending:
+        batch = pending[:INDEX_BATCH_SIZE]
+        batch_changes = ChangeSet(old_sha=job.base_sha or "", new_sha=job.target_sha or "")
+        batch_changes.modified = list(batch)
+        stats = indexer.apply(repo_path, batch_changes, paths_override=batch)
+
+        for key in totals:
+            value = stats.get(key)
+            if isinstance(value, (int, float)):
+                totals[key] += int(value)
+
+        processed.extend(batch)
+        pending = pending[len(batch):]
+        report(processed, pending, f"Re-chunked {len(processed)} of {len(processed) + len(pending)} files.")
+
+    totals["chunks_total"] = len(ACTIVE_INDEX)
+    totals["commit_sha"] = job.target_sha
+    totals["kind"] = "incremental"
+    totals["changeset"] = changes.summary()
+
+    update_index_state(
+        "ready",
+        message=f"Incrementally indexed to {str(job.target_sha)[:10]} ({len(ACTIVE_INDEX)} chunks).",
+        repo_path=repo_path,
+        chunk_count=len(ACTIVE_INDEX),
+        commit_sha=job.target_sha,
+    )
+    return totals
+
+
+index_queue = IndexJobQueue(run_index_job, state_dir=INDEX_STATE_DIR)
+
+
+@app.post("/api/index-jobs")
+@app.post("/index-jobs")
+async def create_index_job(request: IndexJobRequest):
+    repo_path = resolve_index_target(request.repoPath)
+
+    mode = (request.mode or "auto").lower()
+    if mode not in {"auto", "full", "incremental"}:
+        raise HTTPException(status_code=400, detail="mode must be auto, full or incremental")
+
+    target_sha: Optional[str] = None
+    base_sha: Optional[str] = None
+    kind = "full"
+
+    if is_git_repo(repo_path):
+        try:
+            target_sha = resolve_sha(repo_path, request.targetSha or "HEAD")
+        except GitError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        head_sha = resolve_sha(repo_path)
+        if target_sha != head_sha:
+            # Chunking reads the working tree, so it must already be at the target.
+            # Checking out on the caller's behalf would mutate their repo.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Working tree is at {head_sha[:10]}, not {target_sha[:10]}. "
+                    "Check out the target commit first."
+                ),
+            )
+
+        base_sha = request.baseSha or (
+            ACTIVE_INDEX.commit_sha
+            if ACTIVE_INDEX.repo_path == repo_path and ACTIVE_INDEX.commit_sha
+            else None
+        )
+
+        if mode == "incremental" and not base_sha:
+            raise HTTPException(
+                status_code=400,
+                detail="No baseSha to diff from, and no indexed commit for this repo.",
+            )
+
+        can_increment = bool(base_sha) and base_sha != target_sha and len(ACTIVE_INDEX) > 0
+        if can_increment and not commit_exists(repo_path, base_sha):
+            can_increment = False
+            base_sha = None
+
+        if mode == "incremental" or (mode == "auto" and can_increment):
+            kind = "incremental"
+    elif mode == "incremental":
+        raise HTTPException(status_code=400, detail=f"{repo_path} is not a git repository")
+
+    job = IndexJob(
+        id=make_job_id(str(repo_path), target_sha, base_sha if kind == "incremental" else None, CHUNKER),
+        repo_path=str(repo_path),
+        kind=kind,
+        chunker=CHUNKER,
+        target_sha=target_sha,
+        base_sha=base_sha if kind == "incremental" else None,
+    )
+
+    job, created = await index_queue.submit(job, force=request.force)
+    return {"job": job.as_dict(), "created": created}
+
+
+@app.get("/api/index-jobs")
+@app.get("/index-jobs")
+async def list_index_jobs(limit: int = 20):
+    return {"jobs": [job.as_dict() for job in index_queue.list()[: max(1, min(limit, 100))]]}
+
+
+@app.get("/api/index-jobs/{job_id}")
+@app.get("/index-jobs/{job_id}")
+async def get_index_job(job_id: str):
+    job = index_queue.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"job": job.as_dict()}
 
 
 if FRONTEND_DIST_DIR.exists():

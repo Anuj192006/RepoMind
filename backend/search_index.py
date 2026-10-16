@@ -145,6 +145,80 @@ class SearchIndex:
         self._vectors = None
         self._vector_ids = []
 
+    def apply_delta(
+        self,
+        *,
+        removed_ids: Iterable[str] = (),
+        added_chunks: Sequence[Dict] = (),
+        commit_sha: Optional[str] = None,
+    ) -> Dict[str, int]:
+        """Apply an incremental change without rebuilding the whole index.
+
+        Vectors for surviving chunks are carried over, so only genuinely new chunks
+        are embedded. Returns counts for the caller to report.
+        """
+        removed = set(removed_ids)
+        added_by_id = {chunk["id"]: chunk for chunk in added_chunks}
+
+        # An id present in both is a replacement; keep the new document.
+        surviving = [
+            chunk for chunk in self.chunks if chunk["id"] not in removed and chunk["id"] not in added_by_id
+        ]
+
+        had_vectors = self.vectors_ready
+        # Vectors are reused by *content hash*, never by chunk id. A chunk id is
+        # path:lines:symbol, which is unchanged when a function body is edited in
+        # place — keying on it would hand the edited chunk its stale embedding.
+        old_rows: Dict[str, np.ndarray] = {}
+        if had_vectors and self._vectors is not None:
+            by_id = {chunk["id"]: chunk for chunk in self.chunks}
+            for position, chunk_id in enumerate(self._vector_ids):
+                previous = by_id.get(chunk_id)
+                if previous is not None:
+                    old_rows[previous["content_hash"]] = self._vectors[position]
+
+        new_chunks = surviving + list(added_by_id.values())
+        self.set_chunks(new_chunks, repo_path=self.repo_path, commit_sha=commit_sha or self.commit_sha)
+
+        embedded = 0
+        if had_vectors:
+            missing = [chunk for chunk in new_chunks if chunk["content_hash"] not in old_rows]
+            # Two chunks can share a content hash (identical text), so embed uniques.
+            unique_missing: Dict[str, Dict] = {}
+            for chunk in missing:
+                unique_missing.setdefault(chunk["content_hash"], chunk)
+            embedded = len(unique_missing)
+
+            dim = next(iter(old_rows.values())).shape[0] if old_rows else (self.embedder.dim or 384)
+            fresh_rows: Dict[str, np.ndarray] = {}
+            if unique_missing:
+                hashes = list(unique_missing)
+                encoded = self.embedder.encode(
+                    [self.embed_text_for(unique_missing[digest]) for digest in hashes]
+                )
+                fresh_rows = {digest: encoded[position] for position, digest in enumerate(hashes)}
+                dim = encoded.shape[1]
+
+            matrix = np.zeros((len(new_chunks), dim), dtype=np.float32)
+            for position, chunk in enumerate(new_chunks):
+                digest = chunk["content_hash"]
+                row = old_rows.get(digest)
+                if row is None:
+                    row = fresh_rows[digest]
+                matrix[position] = row
+
+            self._vectors = matrix
+            self._vector_ids = [chunk["id"] for chunk in new_chunks]
+            self.embedder.flush()
+
+        return {
+            "chunks_removed": len(removed),
+            "chunks_added": len(added_by_id),
+            "chunks_total": len(new_chunks),
+            "chunks_embedded": embedded,
+            "chunks_vector_reused": (len(new_chunks) - embedded) if had_vectors else 0,
+        }
+
     @staticmethod
     def _prepare_lexical(chunks: Sequence[Dict]) -> Tuple[Counter, float]:
         if not chunks:
@@ -300,6 +374,12 @@ class SearchIndex:
 
     def get(self, chunk_id: str) -> Optional[Dict]:
         return self._by_id.get(chunk_id)
+
+    def vector_for(self, chunk_id: str) -> Optional[np.ndarray]:
+        """The stored embedding for a chunk, or None. Used by tests and diagnostics."""
+        if self._vectors is None or chunk_id not in self._vector_ids:
+            return None
+        return self._vectors[self._vector_ids.index(chunk_id)]
 
     def __len__(self) -> int:
         return len(self.chunks)
