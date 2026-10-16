@@ -117,9 +117,14 @@ def run_config(
         cache.get(repo, config.chunker, needs_vectors=config.use_vector)
 
     rerank_fn = None
+    rerank_skipped = False
     if config.rerank:
         if not groq_api_key:
-            print(f"  {config.name}: no GROQ_API_KEY → skipping the LLM rerank stage")
+            # Reporting these as `hybrid_rerank` would be a lie: without the key this
+            # measures plain hybrid. The caller relabels the row so it cannot be
+            # mistaken for a real reranked result.
+            print(f"  {config.name}: no GROQ_API_KEY → rerank stage skipped, row will be marked")
+            rerank_skipped = True
         else:
             rerank_fn = _load_reranker()
 
@@ -153,7 +158,8 @@ def run_config(
             for result in top[:3]:
                 print(f"         got {result['path']}::{result.get('symbol_name')}")
 
-    return summarize(config.name, outcomes), outcomes
+    name = config.name + (" (RERANK SKIPPED: no GROQ_API_KEY)" if rerank_skipped else "")
+    return summarize(name, outcomes), outcomes
 
 
 def _load_reranker():
@@ -256,7 +262,8 @@ def main() -> int:
         summary, outcomes = run_config(
             config, queries, cache, groq_api_key=groq_api_key, verbose=args.verbose
         )
-        summary.config = name
+        # Keep any "rerank skipped" marker the runner added.
+        summary.config = name if summary.config == config.name else f"{name} {summary.config.split(config.name, 1)[1].strip()}"
         summaries.append(summary)
         all_outcomes[name] = [asdict(outcome) for outcome in outcomes]
         print(

@@ -871,6 +871,32 @@ async def create_index_job(request: IndexJobRequest):
                 ),
             )
 
+        already_indexed = (
+            ACTIVE_INDEX.repo_path == repo_path
+            and ACTIVE_INDEX.commit_sha == target_sha
+            and len(ACTIVE_INDEX) > 0
+        )
+        if already_indexed and not request.force and mode != "full":
+            # The index is already at this commit. Re-running would either re-apply an
+            # empty diff or, worse, fall back to a full rebuild — so short-circuit.
+            # This is what makes a retried POST genuinely free.
+            existing = next(
+                (
+                    candidate
+                    for candidate in index_queue.list()
+                    if candidate.repo_path == str(repo_path) and candidate.target_sha == target_sha
+                ),
+                None,
+            )
+            if existing is not None:
+                return {"job": existing.as_dict(), "created": False, "upToDate": True}
+            return {
+                "job": None,
+                "created": False,
+                "upToDate": True,
+                "message": f"Index is already at {target_sha[:10]} ({len(ACTIVE_INDEX)} chunks).",
+            }
+
         base_sha = request.baseSha or (
             ACTIVE_INDEX.commit_sha
             if ACTIVE_INDEX.repo_path == repo_path and ACTIVE_INDEX.commit_sha

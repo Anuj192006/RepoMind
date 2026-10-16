@@ -130,6 +130,47 @@ class TestIndexJobs:
     def test_unknown_job_is_404(self, client):
         assert client.get("/api/index-jobs/deadbeef").status_code == 404
 
+    def test_sha_mismatch_with_working_tree_is_refused(self, client, git_repo):
+        git_repo.write("a.py", "def one(): return 1\n")
+        first = git_repo.commit("first")
+        git_repo.write("a.py", "def one(): return 2\n")
+        git_repo.commit("second")
+
+        response = client.post(
+            "/api/index-jobs", json={"repoPath": str(git_repo.path), "targetSha": first}
+        )
+        assert response.status_code == 409
+        assert "Check out the target commit" in response.json()["detail"]
+
+    def test_resubmitting_at_the_same_sha_is_a_no_op(self, client, git_repo):
+        """Regression: this used to fall through to a full re-index.
+
+        Once the index is at the target commit, the diff is empty, so `auto` mode
+        has nothing to do. It must not quietly rebuild from scratch.
+        """
+        git_repo.write("src/mod.py", "def only(): return 1\n")
+        git_repo.commit("one")
+        payload = {"repoPath": str(git_repo.path)}
+
+        created = client.post("/api/index-jobs", json=payload)
+        assert created.status_code == 200
+        job_id = created.json()["job"]["id"]
+
+        for _ in range(100):
+            status = client.get(f"/api/index-jobs/{job_id}").json()["job"]["status"]
+            if status in {"completed", "failed"}:
+                break
+        assert status == "completed"
+
+        chunks = client.get("/api/health").json()["indexed_chunks"]
+
+        repeat = client.post("/api/index-jobs", json=payload).json()
+        assert repeat["created"] is False
+        assert repeat["upToDate"] is True
+        assert client.get("/api/health").json()["indexed_chunks"] == chunks
+
+        client.get("/api/reset")
+
     def test_listing_returns_jobs(self, client):
         payload = client.get("/api/index-jobs").json()
         assert "jobs" in payload

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n backend,frontend -c yellow,cyan \"npm run backend:dev\" \"npm run frontend:dev\"",
-    "backend:dev": "python3 backend/run_backend.py",
+    "backend:dev": "${REPOMIND_PYTHON:-python3} backend/run_backend.py",
     "frontend:dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
