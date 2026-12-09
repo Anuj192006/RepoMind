@@ -9,7 +9,8 @@ const API_BASE_URL = getApiBaseUrl()
 const TREE_TIMEOUT_MS = 70000
 const SEARCH_TIMEOUT_MS = 90000
 const UPLOAD_TIMEOUT_MS = 180000
-const BACKEND_WAIT_DELAY_MS = 1500
+const FILE_LOADER_DELAY_MS = 600
+const LOADER_HIDE_DELAY_MS = 700
 const GROQ_KEY_STORAGE_KEY = 'repomind.groq_api_key'
 
 const loadStoredGroqApiKey = () => {
@@ -121,6 +122,69 @@ const StatusBanner = ({ tone = 'neutral', title, message, detail, actionLabel, o
   )
 }
 
+const LOADER_STAGES = {
+  boot: ['Waking up the backend server', 'Loading the repository index', 'Mapping project structure', 'Building the file tree', 'Almost ready'],
+  search: ['Parsing your query', 'Scanning indexed code chunks', 'Scoring candidate matches', 'Reranking results with AI', 'Preparing results'],
+  upload: ['Uploading archive', 'Extracting files', 'Chunking source code', 'Building the semantic index', 'Finalizing workspace'],
+  reset: ['Reloading the sample repository', 'Rebuilding the semantic index', 'Finalizing workspace'],
+  file: ['Fetching file', 'Preparing preview'],
+}
+
+// Progress is simulated: it eases toward 95% while the request is in flight and only
+// reaches 100% once the backend actually responds.
+const BackendProgress = ({ kind, message, done }) => {
+  const [progress, setProgress] = useState(2)
+  const [elapsed, setElapsed] = useState(0)
+
+  useEffect(() => {
+    if (done) return undefined
+
+    const startedAt = Date.now()
+    const intervalId = window.setInterval(() => {
+      setProgress((value) => {
+        const step = Math.max(0.06, (95 - value) * 0.03) * (0.5 + Math.random())
+        return Math.min(95, value + step)
+      })
+      setElapsed(Math.floor((Date.now() - startedAt) / 1000))
+    }, 160)
+
+    return () => window.clearInterval(intervalId)
+  }, [done])
+
+  const stages = LOADER_STAGES[kind] || LOADER_STAGES.boot
+  const shownProgress = done ? 100 : progress
+  const stageIndex = Math.min(stages.length - 1, Math.floor((shownProgress / 96) * stages.length))
+  const stage = done ? 'Done' : stages[stageIndex]
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      className="p-3 rounded-xl border bg-sky-500/10 border-sky-500/20 text-sky-100"
+    >
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <RefreshCw size={14} className={done ? '' : 'animate-spin'} />
+          <span className="truncate text-[10px] font-bold uppercase tracking-wider">{stage}{done ? '' : '…'}</span>
+        </div>
+        <span className="shrink-0 text-[10px] font-mono text-sky-200/70">
+          {Math.round(shownProgress)}%{!done && elapsed >= 3 ? ` · ${elapsed}s` : ''}
+        </span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-sky-950/60">
+        <div
+          className="relative h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-[width] duration-300 ease-out"
+          style={{ width: `${shownProgress}%` }}
+        >
+          {!done ? <div className="absolute inset-0 animate-pulse bg-white/20" /> : null}
+        </div>
+      </div>
+      {message ? <p className="text-[11px] leading-relaxed text-sky-100/70 mt-2">{message}</p> : null}
+    </motion.div>
+  )
+}
+
 export const Workspace = ({ onBack }) => {
   const [query, setQuery] = useState('')
   const [groqApiKey, setGroqApiKey] = useState(loadStoredGroqApiKey)
@@ -138,15 +202,16 @@ export const Workspace = ({ onBack }) => {
   const [apiError, setApiError] = useState('')
   const [backendIndexStatus, setBackendIndexStatus] = useState('idle')
   const [isBootstrapping, setIsBootstrapping] = useState(true)
-  const [isWaitingOnBackend, setIsWaitingOnBackend] = useState(false)
-  const [backendWaitMessage, setBackendWaitMessage] = useState('')
+  const [loader, setLoader] = useState(null)
+  const [demoInfo, setDemoInfo] = useState({ limit: 0, remaining: null })
   const fileInputRef = useRef(null)
   const editorRef = useRef(null)
   const monacoRef = useRef(null)
   const decorationIdsRef = useRef([])
   const hasInitializedRef = useRef(false)
   const activeBackendRequestsRef = useRef(0)
-  const backendWaitTimerRef = useRef(null)
+  const loaderShowTimerRef = useRef(null)
+  const loaderHideTimerRef = useRef(null)
   const normalizedSearchMessage = searchMessage.toLowerCase()
 
   useEffect(() => {
@@ -160,14 +225,26 @@ export const Workspace = ({ onBack }) => {
     }
   }, [groqApiKey])
 
-  const withBackendLoader = useCallback(async (request, waitMessage) => {
+  const updateDemoInfo = useCallback((data) => {
+    if (data && typeof data.demo_limit === 'number') {
+      setDemoInfo({ limit: data.demo_limit, remaining: data.demo_searches_remaining ?? null })
+    }
+  }, [])
+
+  const withBackendLoader = useCallback(async (request, waitMessage, kind = 'boot') => {
     activeBackendRequestsRef.current += 1
-    setBackendWaitMessage(waitMessage)
 
     if (activeBackendRequestsRef.current === 1) {
-      backendWaitTimerRef.current = window.setTimeout(() => {
-        setIsWaitingOnBackend(true)
-      }, BACKEND_WAIT_DELAY_MS)
+      window.clearTimeout(loaderHideTimerRef.current)
+      const showLoader = () => {
+        setLoader({ id: Date.now(), kind, message: waitMessage, done: false })
+      }
+      // Quick file previews only get a loader if they are actually slow, to avoid flicker.
+      if (kind === 'file') {
+        loaderShowTimerRef.current = window.setTimeout(showLoader, FILE_LOADER_DELAY_MS)
+      } else {
+        showLoader()
+      }
     }
 
     try {
@@ -176,21 +253,17 @@ export const Workspace = ({ onBack }) => {
       activeBackendRequestsRef.current = Math.max(0, activeBackendRequestsRef.current - 1)
 
       if (activeBackendRequestsRef.current === 0) {
-        if (backendWaitTimerRef.current) {
-          window.clearTimeout(backendWaitTimerRef.current)
-          backendWaitTimerRef.current = null
-        }
-        setIsWaitingOnBackend(false)
-        setBackendWaitMessage('')
+        window.clearTimeout(loaderShowTimerRef.current)
+        setLoader((current) => (current ? { ...current, done: true } : current))
+        loaderHideTimerRef.current = window.setTimeout(() => setLoader(null), LOADER_HIDE_DELAY_MS)
       }
     }
   }, [])
 
   useEffect(() => {
     return () => {
-      if (backendWaitTimerRef.current) {
-        window.clearTimeout(backendWaitTimerRef.current)
-      }
+      window.clearTimeout(loaderShowTimerRef.current)
+      window.clearTimeout(loaderHideTimerRef.current)
     }
   }, [])
 
@@ -201,6 +274,7 @@ export const Workspace = ({ onBack }) => {
         timeoutMs: TREE_TIMEOUT_MS,
       }),
       'Opening file preview. The backend may still be waking up on Render.',
+      'file',
     )
   }, [withBackendLoader])
 
@@ -220,6 +294,7 @@ export const Workspace = ({ onBack }) => {
 
       setRepoTree(tree)
       setApiError('')
+      updateDemoInfo(health)
 
       const nextIndexStatus = health?.index_status?.status || 'ready'
       setBackendIndexStatus(nextIndexStatus)
@@ -240,7 +315,7 @@ export const Workspace = ({ onBack }) => {
         setIsBootstrapping(false)
       }
     }
-  }, [statusMessage, withBackendLoader])
+  }, [statusMessage, updateDemoInfo, withBackendLoader])
 
   useEffect(() => {
     if (hasInitializedRef.current) return
@@ -344,9 +419,11 @@ export const Workspace = ({ onBack }) => {
           }),
           timeoutMs: SEARCH_TIMEOUT_MS,
         }),
-        'Waiting for the backend search service to respond. Render cold starts can take around 50 seconds.',
+        'Searching the codebase. Render cold starts can take around 50 seconds.',
+        'search',
       )
 
+      updateDemoInfo(data)
       setResults(data.results || [])
       setSearchMessage(data.message || '')
 
@@ -387,7 +464,8 @@ export const Workspace = ({ onBack }) => {
           body: formData,
           timeoutMs: UPLOAD_TIMEOUT_MS,
         }),
-        'Uploading your project and waiting for the backend to respond. The first request may take a while on Render.',
+        'Uploading your project. The first request may take a while on Render.',
+        'upload',
       )
 
       await fetchBackendState({ silent: true })
@@ -411,6 +489,7 @@ export const Workspace = ({ onBack }) => {
       const data = await withBackendLoader(
         () => apiRequest('/reset', { timeoutMs: SEARCH_TIMEOUT_MS }),
         'Reloading the sample repository. The backend may still be waking up.',
+        'reset',
       )
       await fetchBackendState({ silent: true })
       setResults([])
@@ -555,7 +634,15 @@ export const Workspace = ({ onBack }) => {
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <div>
                     <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Groq API Key</p>
-                    <p className="text-[10px] text-zinc-600 mt-1">Saved locally and sent only with AI search requests.</p>
+                    <p className="text-[10px] text-zinc-600 mt-1">
+                      {groqApiKey.trim()
+                        ? 'Saved locally and sent only with AI search requests.'
+                        : demoInfo.limit > 0 && demoInfo.remaining > 0
+                          ? `Optional: no key needed for the demo. ${demoInfo.remaining} of ${demoInfo.limit} free AI searches left.`
+                          : demoInfo.limit > 0
+                            ? 'Free demo AI searches used up. Paste your own Groq key to keep using AI search.'
+                            : 'Saved locally and sent only with AI search requests.'}
+                    </p>
                   </div>
                   <button
                     type="button"
@@ -587,17 +674,13 @@ export const Workspace = ({ onBack }) => {
                 </div>
               </div>
             </form>
-            {isWaitingOnBackend ? (
-              <div className="mt-4">
-                <StatusBanner
-                  tone="info"
-                  title="Waking Backend"
-                  message={backendWaitMessage || 'Waiting for the backend to respond.'}
-                  detail={API_BASE_URL}
-                  loading
-                />
-              </div>
-            ) : null}
+            <AnimatePresence>
+              {loader ? (
+                <div className="mt-4">
+                  <BackendProgress key={loader.id} kind={loader.kind} message={loader.message} done={loader.done} />
+                </div>
+              ) : null}
+            </AnimatePresence>
           </div>
 
           <div className="flex flex-1 flex-col xl:min-h-0 xl:flex-row">

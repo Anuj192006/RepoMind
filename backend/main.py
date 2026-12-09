@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import httpx
-from fastapi import FastAPI, HTTPException, UploadFile, File as FastAPIFile
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File as FastAPIFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -58,6 +58,8 @@ class SearchResponse(BaseModel):
     top_score: float = 0.0
     used_ai: bool = False
     ai_error: Optional[str] = None
+    demo_limit: int = 0
+    demo_searches_remaining: Optional[int] = None
 
 
 def coerce_int(value: object) -> int:
@@ -97,6 +99,24 @@ UPLOAD_TIMEOUT_SECONDS = 120
 GROQ_TIMEOUT_SECONDS = 45
 MAX_GROQ_CHUNK_CHARS = 1800
 MAX_FILE_SIZE_BYTES = 1_500_000
+
+# Demo mode: the server's own Groq key (set GROQ_API_KEY in the environment, never in code)
+# is used when a visitor hasn't pasted their own key, capped at DEMO_GROQ_LIMIT AI searches
+# per visitor. Counts live in memory, so they reset when the backend restarts.
+DEMO_GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+DEMO_GROQ_LIMIT = coerce_int(os.getenv("DEMO_GROQ_LIMIT", "7")) if DEMO_GROQ_API_KEY else 0
+demo_usage: Counter = Counter()
+
+
+def get_client_id(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def demo_remaining(client_id: str) -> int:
+    return max(0, DEMO_GROQ_LIMIT - demo_usage[client_id])
 
 IGNORED_FOLDERS = {
     "node_modules",
@@ -1188,8 +1208,10 @@ async def startup_event():
 
 @app.get("/api/health")
 @app.get("/health")
-async def health():
+async def health(request: Request):
     return {
+        "demo_limit": DEMO_GROQ_LIMIT,
+        "demo_searches_remaining": demo_remaining(get_client_id(request)),
         "status": "healthy" if index_state["status"] != "error" else "degraded",
         "indexed_chunks": len(indexed_chunks),
         "repo_path": str(current_repo_path),
@@ -1271,7 +1293,7 @@ async def reset_repo():
 
 @app.post("/api/search", response_model=SearchResponse)
 @app.post("/search", response_model=SearchResponse)
-async def search(query: SearchQuery):
+async def search(query: SearchQuery, request: Request):
     user_query = query.query.strip()
     if not user_query:
         return SearchResponse(results=[], message="Enter a search query.")
@@ -1289,9 +1311,20 @@ async def search(query: SearchQuery):
     used_ai = False
     final_results = local_results
 
+    client_id = get_client_id(request)
     groq_api_key = (query.groqApiKey or "").strip()
+    if not groq_api_key and DEMO_GROQ_LIMIT > 0 and demo_remaining(client_id) > 0:
+        groq_api_key = DEMO_GROQ_API_KEY
+        demo_usage[client_id] += 1
+
     if not groq_api_key:
-        message = "Please add a valid Groq API key to enable AI search. Showing local search results."
+        if DEMO_GROQ_LIMIT > 0:
+            message = (
+                f"You've used all {DEMO_GROQ_LIMIT} free demo AI searches. "
+                "Add your own Groq API key to keep using AI search. Showing local search results."
+            )
+        else:
+            message = "Please add a valid Groq API key to enable AI search. Showing local search results."
     else:
         groq_rerank = await rerank_with_groq(user_query, groq_api_key, candidates)
         if groq_rerank.results:
@@ -1311,6 +1344,8 @@ async def search(query: SearchQuery):
         top_score=top_score,
         used_ai=used_ai,
         ai_error=ai_error,
+        demo_limit=DEMO_GROQ_LIMIT,
+        demo_searches_remaining=demo_remaining(client_id) if DEMO_GROQ_LIMIT > 0 else None,
     )
 
 
