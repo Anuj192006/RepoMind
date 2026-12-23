@@ -26,6 +26,40 @@ class TestHealth:
     def test_unprefixed_route_also_works(self, client):
         assert client.get("/health").status_code == 200
 
+    def test_reports_chunker_and_which_grammars_loaded(self, client):
+        """ast silently falls back to legacy per file when a grammar fails to load,
+        so health must say whether the grammars actually loaded on this host."""
+        import main
+
+        chunker = client.get("/api/health").json()["chunker"]
+        assert chunker["name"] == main.CHUNKER
+        assert chunker["grammars"] == {"python": True, "javascript": True, "typescript": True, "tsx": True}
+
+
+class TestGrammarStatus:
+    def test_a_grammar_that_failed_to_load_reports_false(self, monkeypatch):
+        import chunking
+
+        monkeypatch.setattr(chunking, "_PARSER_CACHE", {})
+        monkeypatch.setattr(chunking, "_LOAD_FAILED", {"python": "No module named tree_sitter_python"})
+        status = chunking.grammar_status()
+        assert status["python"] is False
+        assert status["javascript"] is True
+
+    def test_ast_with_a_missing_grammar_is_degraded(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "CHUNKER", "ast")
+        monkeypatch.setattr(main, "grammar_status", lambda: {"python": False, "javascript": True})
+        assert client.get("/api/health").json()["status"] == "degraded"
+
+    def test_legacy_does_not_need_grammars(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "CHUNKER", "legacy")
+        monkeypatch.setattr(main, "grammar_status", lambda: {"python": False})
+        assert client.get("/api/health").json()["status"] == "healthy"
+
 
 class TestTree:
     def test_returns_the_fixture_tree(self, client):
@@ -183,21 +217,21 @@ class TestSearch:
 
 class TestShippedRetrievalDefaults:
     """The deployment target is Render's 512 MB free tier, so the shipped defaults
-    are the configuration that fits there: the ast chunker is OOM-killed on
-    django-sized uploads in 512 MB, and without sentence-transformers `hybrid` fuses
-    hashing vectors that score below bm25_only (hit@5 0.721 vs 0.756). Better
-    configurations are opt-in through the environment. See docs/adr/0001."""
+    are the best configuration that fits there. Since ADR 0002 the ast chunker
+    peaks at ~368 MiB on fastapi then django in 512 MB, so it ships (ADR 0003).
+    Vectors stay off: without sentence-transformers `hybrid` fuses hashing vectors
+    that score below bm25_only (hit@5 0.721 vs 0.756), and torch does not fit."""
 
     def test_unset_environment_gives_the_512mb_configuration(self):
         import main
 
-        assert main.retrieval_settings({}) == ("bm25_only", "legacy")
+        assert main.retrieval_settings({}) == ("bm25_only", "ast")
 
     def test_blank_values_count_as_unset(self):
         import main
 
         env = {"REPOMIND_RETRIEVAL_CONFIG": "  ", "REPOMIND_CHUNKER": ""}
-        assert main.retrieval_settings(env) == ("bm25_only", "legacy")
+        assert main.retrieval_settings(env) == ("bm25_only", "ast")
 
     def test_shipped_default_uses_no_vectors(self):
         import main

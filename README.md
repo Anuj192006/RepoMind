@@ -17,7 +17,7 @@ Natural-language code search over any repository: ask "where is the session cook
 
 Point RepoMind at a repository — upload a `.zip` or index a local git checkout — and search it in plain English. It chunks code at function and class boundaries with tree-sitter, ranks chunks with BM25, can fuse that with a ranking from local embeddings using Reciprocal Rank Fusion, and can rerank the top candidates with an LLM on Groq.
 
-**The live demo runs the simplest of these: BM25 with the original regex chunker.** The sections below say which configuration produced each number and where it runs.
+**The live demo runs BM25 over tree-sitter chunks, without embeddings or the LLM reranker.** The sections below say which configuration produced each number and where it runs.
 
 **Retrieval quality is measured, not asserted.** `eval/` holds 86 labelled queries over three real repositories pinned to exact commit SHAs, and every number below is reproducible with one command.
 
@@ -27,8 +27,8 @@ Point RepoMind at a repository — upload a `.zip` or index a local git checkout
 
 | Configuration | Where it runs | Hit@5 | Hit@10 | MRR |
 | --- | --- | --- | --- | --- |
-| `bm25_only`, `legacy` chunker | **Shipped default and live demo** (Render free tier, 512 MB) | 0.523 | 0.593 | 0.416 |
-| `bm25_only`, `ast` chunker | Local; does not yet fit in 512 MB on large repos | 0.756 | 0.895 | 0.562 |
+| `bm25_only`, `ast` chunker | **Shipped default and live demo** (Render free tier, 512 MB) | 0.756 | 0.895 | 0.562 |
+| `bm25_only`, `legacy` chunker | Opt-in fallback, `REPOMIND_CHUNKER=legacy` | 0.523 | 0.593 | 0.416 |
 | `hybrid`, `ast` chunker, hashing vectors | Opt-in, without sentence-transformers installed | 0.721 | 0.802 | 0.528 |
 | `hybrid`, `ast` chunker, MiniLM vectors | Local only, never deployed | 0.860 | 0.872 | 0.649 |
 | `hybrid_rerank` | Needs a Groq API key | not measured | | |
@@ -36,14 +36,12 @@ Point RepoMind at a repository — upload a `.zip` or index a local git checkout
 Reproduce, after `python eval/fetch_corpora.py`:
 
 ```bash
-python eval/run_eval.py --configs bm25_only --chunker legacy      # row 1
-python eval/run_eval.py --configs bm25_only hybrid --embedding-provider hashing   # rows 2-3
+python eval/run_eval.py --configs bm25_only hybrid --embedding-provider hashing   # rows 1 and 3
+python eval/run_eval.py --configs bm25_only --chunker legacy      # row 2
 python eval/run_eval.py --embedding-provider local                # row 4, needs requirements-embeddings.txt
 ```
 
-**Why the shipped default is the weakest row.** In a 512 MB container the tree-sitter chunker used to hit the limit on a django-sized upload (40k chunks), which the legacy chunker survived. Its chunks have since been slimmed and now fit with about 144 MiB to spare ([DESIGN.md](docs/DESIGN.md#memory-on-the-512-mb-deployment-target)); switching the default to it is the next change. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory.
-
-The defaults are chosen for that 512 MB target, not for quality; [ADR 0001](docs/adr/0001-shipped-defaults-fit-512mb.md) has the measurements. For local work, opt in with `REPOMIND_CHUNKER=ast`, `REPOMIND_RETRIEVAL_CONFIG=hybrid` and `REPOMIND_EMBEDDING_PROVIDER=local` in `.env`.
+**Why the live demo has no embeddings.** The defaults are the best measured configuration that fits a 512 MB instance, not the best overall. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory. The tree-sitter chunker fits: in a 512 MB container it peaks at 368 MiB on fastapi then django (40k chunks), see [DESIGN.md](docs/DESIGN.md#memory-on-the-512-mb-deployment-target). The decisions are [ADR 0001](docs/adr/0001-shipped-defaults-fit-512mb.md), [0002](docs/adr/0002-tree-sitter-chunker-behind-a-flag.md) and [0003](docs/adr/0003-ship-the-tree-sitter-chunker.md). For local work, opt in with `REPOMIND_RETRIEVAL_CONFIG=hybrid` and `REPOMIND_EMBEDDING_PROVIDER=local` in `.env`.
 
 **Hybrid without MiniLM is worse than turning vectors off** (0.721 vs 0.756 Hit@5). Without `sentence-transformers` installed, the app falls back to a hashing provider: a bag-of-tokens projection, not a semantic model. Fusing its ranking with BM25's makes BM25's worse. It is no longer the default, but opting in to `hybrid` without `sentence-transformers` still gets it; that is a known defect.
 
@@ -231,7 +229,7 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `REPOMIND_RETRIEVAL_CONFIG` | `bm25_only` | `bm25_only`, `vector_only`, `hybrid`, `hybrid_weighted`, `hybrid_rerank` |
-| `REPOMIND_CHUNKER` | `legacy` | `ast` (tree-sitter) or `legacy` (regex); anything else fails at startup |
+| `REPOMIND_CHUNKER` | `ast` | `ast` (tree-sitter) or `legacy` (regex); anything else fails at startup |
 | `REPOMIND_EMBEDDING_PROVIDER` | `auto` | `auto`, `local`, `hashing` |
 | `REPOMIND_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Any sentence-transformers model |
 | `REPOMIND_EMBED_CACHE` | `.cache/embeddings` | Vector cache location |
@@ -250,7 +248,7 @@ docker build -t repomind .
 docker run -p 8000:8000 repomind
 ```
 
-The image builds the frontend, installs the core backend requirements and serves both from port 8000. It does **not** include `sentence-transformers`, and with no `-e` flags it runs the shipped default, `bm25_only` with the `legacy` chunker. Adding `requirements-embeddings.txt` to the image gives real embeddings, but torch will not fit in a 512 MB free-tier instance.
+The image builds the frontend, installs the core backend requirements and serves both from port 8000. It does **not** include `sentence-transformers`, and with no `-e` flags it runs the shipped default, `bm25_only` with the `ast` chunker. Adding `requirements-embeddings.txt` to the image gives real embeddings, but torch will not fit in a 512 MB free-tier instance.
 
 ## Known limitations
 

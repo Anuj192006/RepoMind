@@ -1,6 +1,6 @@
 # ADR 0001: Shipped retrieval defaults are chosen for the 512 MB deployment, not for quality
 
-- Status: accepted
+- Status: accepted; chunker default superseded by ADR 0003
 - Date: 2026-12-24
 
 ## Context

@@ -43,6 +43,7 @@ from git_index import (
     is_git_repo,
     resolve_sha,
 )
+from chunking import grammar_status
 from indexer import MAX_FILE_SIZE_BYTES, build_index, is_ignored_directory, should_index_file
 from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
@@ -131,15 +132,14 @@ UPLOAD_TIMEOUT_SECONDS = 120
 GROQ_TIMEOUT_SECONDS = 45
 MAX_GROQ_CHUNK_CHARS = 1800
 
-# The shipped defaults are chosen for the deployment target, Render's 512 MB free
-# tier, not for retrieval quality (docs/adr/0001-shipped-defaults-fit-512mb.md):
-# - the ast chunker is OOM-killed on django-sized uploads in 512 MB; legacy is not;
-# - without sentence-transformers, "hybrid" fuses hashing vectors and scores below
-#   bm25_only (hit@5 0.721 vs 0.756), and torch itself does not fit in 512 MB.
-# Local work opts in: REPOMIND_RETRIEVAL_CONFIG=hybrid, REPOMIND_CHUNKER=ast,
-# REPOMIND_EMBEDDING_PROVIDER=local.
+# The shipped defaults are the best configuration that fits the deployment target,
+# Render's 512 MB free tier (docs/adr/0001, 0002, 0003):
+# - ast fits since chunk slimming: ~368 MiB peak on fastapi then django in 512 MB;
+# - vectors stay off: without sentence-transformers, "hybrid" fuses hashing vectors
+#   and scores below bm25_only (hit@5 0.721 vs 0.756), and torch does not fit.
+# Local work opts in: REPOMIND_RETRIEVAL_CONFIG=hybrid, REPOMIND_EMBEDDING_PROVIDER=local.
 SHIPPED_RETRIEVAL_CONFIG = "bm25_only"
-SHIPPED_CHUNKER = "legacy"
+SHIPPED_CHUNKER = "ast"
 CHUNKERS = ("ast", "legacy")
 
 
@@ -591,8 +591,12 @@ async def shutdown_event():
 @app.get("/api/health")
 @app.get("/health")
 async def health():
+    grammars = grammar_status()
+    grammars_missing = CHUNKER == "ast" and not all(grammars.values())
+    degraded = index_state["status"] == "error" or grammars_missing
     return {
-        "status": "healthy" if index_state["status"] != "error" else "degraded",
+        "status": "degraded" if degraded else "healthy",
+        "chunker": {"name": CHUNKER, "grammars": grammars},
         "indexed_chunks": len(ACTIVE_INDEX),
         "repo_path": str(active_repo_path()),
         "search_architecture": effective_config().describe(),

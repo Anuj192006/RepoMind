@@ -123,6 +123,15 @@ def grammar_kind_for(relative_path: str) -> Optional[str]:
     return None
 
 
+GRAMMAR_KINDS = ("python", "javascript", "typescript", "tsx")
+
+
+def grammar_status() -> Dict[str, bool]:
+    """Which grammars load on this host. A failed one makes ast fall back to legacy
+    for that language without any error, so /api/health reports this."""
+    return {kind: _grammar(kind) is not None for kind in GRAMMAR_KINDS}
+
+
 def tree_sitter_available(relative_path: str = "x.py") -> bool:
     kind = grammar_kind_for(relative_path)
     return bool(kind) and _grammar(kind) is not None
