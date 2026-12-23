@@ -39,6 +39,31 @@ Idle, the server sits at 43–46 MiB. Chunk slimming is described in ADR 0002: t
 stored `embed_text` copy was removed, per-file `path_terms` are shared, and term
 strings are interned. It changed none of the 1,032 per-query eval outcomes.
 
+### Live amd64 reading: pending
+
+Every figure in this section is from arm64 Docker. The amd64 figures from the live
+Render instance are pending a reading from its memory graph.
+
+The reference upload is flask 3.1.0 (787 KB zip, 1,638 chunks), sent to the live
+instance at 21:03:54 UTC on 2026-12-24. Live returned 1,638 chunks, the same count as
+locally, so tree-sitter was doing the chunking on amd64. On arm64 the same upload
+peaks at 55 MiB, against an idle 43–44 MiB.
+
+**Decision rule.** Compare Render's peak for the reference upload with 55 MiB. If the
+ratio implies the worst measured sequence (367–370 MiB on fastapi then django) is
+materially above 370 MiB on amd64, the `ast` default is reconsidered (ADR 0003;
+rollback is `REPOMIND_CHUNKER=legacy`). Comparing a normal upload directly against
+370 MiB would not test this, because 370 MiB is the worst case, not the normal one.
+
+**CPU, not memory, may be the first limit on Render.** The reference upload took
+6.3 s on Render against 0.3 s in local Docker, and a search 1.65 s against 0.08 s.
+The Render times include network transfer from the client, so the slowdown is an upper
+bound, not a measurement. If the slowdown held, a django-sized upload (about 10 s
+locally) would run past the frontend's 180 s upload timeout. The server enforces no
+timeout: `UPLOAD_TIMEOUT_SECONDS` in `main.py` is defined but never used. The
+synchronous upload blocks the event loop for every user while it runs. That has not been tested,
+deliberately: large uploads are not run against production.
+
 ### What these numbers do and do not show
 
 - **arm64, not amd64.** All runs were on arm64 (Apple Silicon Docker). Render runs amd64
