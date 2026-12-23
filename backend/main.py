@@ -75,7 +75,9 @@ class SearchResult(BaseModel):
     start_line: int
     end_line: int
     score: float
-    confidence: float
+    # Model-reported, for AI results only. None for local results: a BM25 score is
+    # not a probability, and the old relative mapping pinned the top result at 0.72.
+    confidence: Optional[float] = None
     local_score: float
     explanation: str
     preview: str
@@ -325,14 +327,6 @@ def local_reason(query: str, chunk: Dict) -> str:
     return "Closest local code match before AI reranking."
 
 
-def confidence_from_local_score(score: float, best_score: float) -> float:
-    if best_score <= 0:
-        return 0.12
-
-    normalized = max(0.0, min(1.0, score / best_score))
-    return max(0.12, min(0.72, 0.18 + normalized * 0.54))
-
-
 def build_repo_tree(path: Path, base_path: Path) -> List[dict]:
     tree = []
 
@@ -570,7 +564,6 @@ def local_results_from_candidates(query: str, candidates: List[Dict], limit: int
     if not candidates:
         return []
 
-    best_score = max(chunk["local_score"] for chunk in candidates) if candidates else 0.0
     return [
         SearchResult(
             id=chunk["id"],
@@ -580,8 +573,7 @@ def local_results_from_candidates(query: str, candidates: List[Dict], limit: int
             symbol_kind=chunk["symbol_kind"],
             start_line=chunk["start_line"],
             end_line=chunk["end_line"],
-            score=confidence_from_local_score(chunk["local_score"], best_score),
-            confidence=confidence_from_local_score(chunk["local_score"], best_score),
+            score=chunk["local_score"],
             local_score=chunk["local_score"],
             explanation=local_reason(query=query, chunk=chunk),
             preview=chunk["preview"],

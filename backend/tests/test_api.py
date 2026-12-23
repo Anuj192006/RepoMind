@@ -217,6 +217,34 @@ class TestSearch:
             assert not item["code"].lstrip().startswith("# path:")
 
 
+class TestLocalResultConfidence:
+    """Local results used to carry a "confidence" made by squeezing each score relative
+    to the best one into 0.18-0.72, so the top local result always showed 72%,
+    whatever it matched. BM25 scores are not probabilities, so local results carry no
+    confidence; `score` is the raw local score, used only for ordering."""
+
+    @staticmethod
+    def _search(client, query):
+        return client.post("/api/search", json={"query": query}).json()
+
+    def test_local_results_have_no_confidence(self, client):
+        results = self._search(client, "verify a jwt token")["results"]
+        assert results
+        assert all(result["source"] == "local" for result in results)
+        assert all(result["confidence"] is None for result in results)
+
+    def test_score_is_the_raw_local_score(self, client):
+        results = self._search(client, "verify a jwt token")["results"]
+        assert all(result["score"] == pytest.approx(result["local_score"]) for result in results)
+        scores = [result["score"] for result in results]
+        assert scores == sorted(scores, reverse=True)
+
+    def test_top_result_is_not_pinned_to_a_fixed_number(self, client):
+        tops = {self._search(client, query)["results"][0]["score"] for query in ("verify a jwt token", "retry with backoff")}
+        assert 0.72 not in tops
+        assert len(tops) == 2
+
+
 class TestHybridWithoutSentenceTransformers:
     """`auto` used to fall back to hashing vectors when sentence-transformers was
     missing. Hybrid over hashing scores below bm25_only (hit@5 0.721 vs 0.756), so

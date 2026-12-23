@@ -55,7 +55,10 @@ const FileTree = ({ items, level = 0, onFileClick, selectedPath }) => {
 }
 
 const SearchResultCard = ({ result, onClick, isActive }) => {
-  const confidence = Math.round((result.confidence ?? result.score ?? 0) * 100)
+  // Only AI-reranked results carry a confidence, and it is the model's own rating.
+  // Local results are keyword matches: their score orders them but is not a probability.
+  const aiConfidence = typeof result.confidence === 'number' ? Math.round(result.confidence * 100) : null
+  const badge = aiConfidence === null ? 'Keyword match' : `AI-rated ${aiConfidence}%`
 
   return (
     <motion.div
@@ -74,7 +77,7 @@ const SearchResultCard = ({ result, onClick, isActive }) => {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400 font-medium tracking-wider uppercase">
-            {confidence}% Confidence
+            {badge}
           </span>
         </div>
       </div>
