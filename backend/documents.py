@@ -5,17 +5,23 @@ A chunk dict is the single currency of the retrieval layer. Fields:
 ``id``                stable identity: ``path:start-end:symbol[#part]``
 ``content``           raw source for the span — this is what the UI renders
 ``context_header``    structural preamble (AST chunker only; ``""`` for legacy)
-``embed_text``        ``context_header`` + ``content``; what gets embedded/indexed
-``term_freqs``        token counts backing BM25
+``term_freqs``        token counts backing BM25 (keys interned)
 ``content_hash``      content address used for incremental re-indexing
+``path_terms``        frozenset shared by every chunk of the same file
+
+The text handed to the embedding model is ``embed_text_of(chunk)``: header plus
+body. It is derived, not stored: storing it kept a second copy of every body,
+about 54 MiB on django's 41k chunks (docs/adr/0002-tree-sitter-chunker-behind-a-flag.md).
 """
 
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from text_utils import (
     body_terms,
@@ -34,6 +40,23 @@ def content_hash(embed_text: str) -> str:
     as new, while an untouched function in an otherwise-modified file is not.
     """
     return hashlib.sha256(embed_text.encode("utf-8")).hexdigest()
+
+
+def embed_text_of(chunk: Dict) -> str:
+    """Context header + body: what gets embedded and what ``content_hash`` addresses."""
+    header = chunk.get("context_header") or ""
+    return f"{header}\n{chunk['content']}" if header else chunk["content"]
+
+
+@lru_cache(maxsize=256)
+def _path_terms(relative_path: str) -> Tuple[Tuple[str, ...], FrozenSet[str]]:
+    """Tokenised once per file, so all of a file's chunks share one frozenset.
+
+    Bounded: chunks of one file are made back to back, and an unbounded cache would
+    keep every path of every repo ever indexed alive for the life of the process.
+    """
+    terms = tuple(sys.intern(term) for term in tokenize(relative_path))
+    return terms, frozenset(terms)
 
 
 def make_chunk(
@@ -63,24 +86,23 @@ def make_chunk(
     file_name = Path(relative_path).name
     preview = build_preview(chunk_text)
 
-    path_terms = tokenize(relative_path)
-    symbol_terms = tokenize(symbol_name or "")
+    path_terms, path_term_set = _path_terms(relative_path)
+    symbol_terms = [sys.intern(term) for term in tokenize(symbol_name or "")]
 
     if term_mode == "rich":
         all_terms = (
-            path_terms
+            list(path_terms)
             + symbol_terms * 2  # the symbol name is the strongest signal; weight it
             + tokenize(context_header)
             + body_terms(chunk_text)
         )
     else:
         identifier_terms = extract_identifiers(chunk_text, limit=50)
-        all_terms = path_terms + symbol_terms + identifier_terms + tokenize(preview)
+        all_terms = list(path_terms) + symbol_terms + identifier_terms + tokenize(preview)
 
-    term_freqs = Counter(all_terms)
+    term_freqs = Counter(sys.intern(term) for term in all_terms)
     document_length = sum(term_freqs.values()) or 1
 
-    embed_text = f"{context_header}\n{chunk_text}" if context_header else chunk_text
 
     suffix = f"#{part_index}" if part_total > 1 else ""
     chunk_id = f"{relative_path}:{start_line}-{end_line}:{symbol_name or symbol_kind}{suffix}"
@@ -91,8 +113,7 @@ def make_chunk(
         "path": relative_path,
         "content": chunk_text,
         "context_header": context_header,
-        "embed_text": embed_text,
-        "content_hash": content_hash(embed_text),
+        "content_hash": content_hash(f"{context_header}\n{chunk_text}" if context_header else chunk_text),
         "language": language,
         "symbol_name": symbol_name,
         "symbol_kind": symbol_kind,
@@ -101,8 +122,8 @@ def make_chunk(
         "part_index": part_index,
         "part_total": part_total,
         "preview": preview,
-        "path_terms": set(path_terms),
-        "symbol_terms": set(symbol_terms),
+        "path_terms": path_term_set,
+        "symbol_terms": frozenset(symbol_terms),
         "term_freqs": term_freqs,
         "document_length": document_length,
         "search_text": normalize_identifier(

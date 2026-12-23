@@ -41,7 +41,7 @@ python eval/run_eval.py --configs bm25_only hybrid --embedding-provider hashing 
 python eval/run_eval.py --embedding-provider local                # row 4, needs requirements-embeddings.txt
 ```
 
-**Why the shipped default is the weakest row.** In a 512 MB container the tree-sitter chunker is OOM-killed on a django-sized upload (40k chunks), which the legacy chunker survives at a 392 MiB peak. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory. Fixing the tree-sitter chunker's memory use is the next piece of work, because it is worth +23 points of Hit@5 on the live demo with no new dependency.
+**Why the shipped default is the weakest row.** In a 512 MB container the tree-sitter chunker used to hit the limit on a django-sized upload (40k chunks), which the legacy chunker survived. Its chunks have since been slimmed and now fit with about 144 MiB to spare ([DESIGN.md](docs/DESIGN.md#memory-on-the-512-mb-deployment-target)); switching the default to it is the next change. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory.
 
 The defaults are chosen for that 512 MB target, not for quality; [ADR 0001](docs/adr/0001-shipped-defaults-fit-512mb.md) has the measurements. For local work, opt in with `REPOMIND_CHUNKER=ast`, `REPOMIND_RETRIEVAL_CONFIG=hybrid` and `REPOMIND_EMBEDDING_PROVIDER=local` in `.env`.
 

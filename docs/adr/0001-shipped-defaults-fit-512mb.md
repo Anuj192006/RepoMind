@@ -93,3 +93,12 @@ configurations explicitly and are not constrained by the deployment.
   of hit@5 with no new dependency. That memory fix is the next piece of work.
 - MiniLM `hybrid` will not be the deployed default while the target is a 512 MB
   instance with torch as the only embedding runtime.
+
+## Update, 2026-12-24 (later the same day)
+
+- **The `ast` + `bm25_only` django row above is a single run.** Three repeats on the
+  same image survived at 468–475 MiB. That configuration was borderline, not
+  reliably fatal. The fastapi-then-django sequence is the one that reliably reaches the
+  limit: 512, 512 MiB, then OOM-killed in three runs.
+- **The revisit condition is met.** After the chunk slimming in ADR 0002, `ast` +
+  `bm25_only` peaks at 367–368 MiB on fastapi then django.

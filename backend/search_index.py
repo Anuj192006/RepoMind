@@ -30,6 +30,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from documents import embed_text_of
 from embeddings import CachedEmbedder
 from fusion import DEFAULT_RRF_K, fuse_weighted, reciprocal_rank_fusion
 from text_utils import normalize_identifier, tokenize
@@ -242,7 +243,7 @@ class SearchIndex:
 
     def embed_text_for(self, chunk: Dict) -> str:
         """Text handed to the embedding model: context header + code body."""
-        return chunk.get("embed_text") or chunk["content"]
+        return embed_text_of(chunk)
 
     def ensure_vectors(self, *, flush: bool = True) -> None:
         """Embed every chunk that is not already embedded. Cached on disk."""

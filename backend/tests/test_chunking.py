@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from chunking import (
@@ -10,6 +12,7 @@ from chunking import (
     extract_ast_spans,
     split_oversized,
 )
+from documents import embed_text_of
 from indexer import chunk_file
 
 EXPRESS_STYLE_JS = """\
@@ -205,10 +208,49 @@ class TestContextHeader:
         chunks = chunk_file("lib/response.js", EXPRESS_STYLE_JS)
         chunk = next(c for c in chunks if c["symbol_name"] == "res.sendFile")
 
-        assert chunk["embed_text"].startswith("// path: lib/response.js")
-        assert chunk["content"] in chunk["embed_text"]
+        assert embed_text_of(chunk).startswith("// path: lib/response.js")
+        assert chunk["content"] in embed_text_of(chunk)
         # What the UI renders must not contain the synthetic header.
         assert "// path:" not in chunk["content"]
+
+
+class TestChunkMemory:
+    """A 512 MB instance holds every chunk of the indexed repo. On django (41k
+    chunks) the ast chunker retained ~76 MiB more than legacy, mostly a second copy
+    of each body in a stored `embed_text`. These pin the layout that removed it.
+    See docs/adr/0002-tree-sitter-chunker-behind-a-flag.md."""
+
+    @pytest.mark.parametrize("chunker", ["ast", "legacy"])
+    def test_body_is_stored_once(self, chunker):
+        for chunk in chunk_file("lib/response.js", EXPRESS_STYLE_JS, chunker=chunker):
+            assert "embed_text" not in chunk
+
+    @pytest.mark.parametrize("chunker", ["ast", "legacy"])
+    def test_content_hash_still_addresses_header_plus_body(self, chunker):
+        """Incremental re-indexing and the vector cache key on this hash, so it
+        must not change when the stored layout does."""
+        for chunk in chunk_file("lib/response.js", EXPRESS_STYLE_JS, chunker=chunker):
+            assert chunk["content_hash"] == hashlib.sha256(embed_text_of(chunk).encode("utf-8")).hexdigest()
+
+    def test_legacy_embed_text_is_just_the_body(self):
+        for chunk in chunk_file("lib/response.js", EXPRESS_STYLE_JS, chunker="legacy"):
+            assert embed_text_of(chunk) == chunk["content"]
+
+    @pytest.mark.parametrize("chunker", ["ast", "legacy"])
+    def test_chunks_of_one_file_share_their_path_terms(self, chunker):
+        chunks = chunk_file("app/sessions.py", PYTHON_SOURCE, chunker=chunker)
+        assert len(chunks) > 1
+        assert all(chunk["path_terms"] is chunks[0]["path_terms"] for chunk in chunks)
+        assert isinstance(chunks[0]["path_terms"], frozenset)
+
+    def test_terms_are_interned(self):
+        a, b = chunk_file("lib/response.js", EXPRESS_STYLE_JS)[:2]
+        shared = set(a["term_freqs"]) & set(b["term_freqs"])
+        assert shared
+        for term in shared:
+            left = next(key for key in a["term_freqs"] if key == term)
+            right = next(key for key in b["term_freqs"] if key == term)
+            assert left is right
 
 
 class TestOversizedSplitting:
