@@ -60,6 +60,98 @@ class TestFileContent:
         if response.status_code == 400:
             assert "escapes" in response.json()["detail"]
 
+    @pytest.mark.parametrize("path", ["/etc/passwd", "/dev/zero", "/etc/hosts"])
+    def test_absolute_paths_and_devices_are_rejected(self, client, path):
+        """`root / "/etc/passwd"` is `/etc/passwd`; `/dev/zero` read forever on origin/main."""
+        response = client.get("/api/file-content", params={"path": path})
+        assert response.status_code == 400
+
+    def test_nul_byte_is_a_400_not_a_crash(self, client):
+        assert client.get("/api/file-content", params={"path": "auth/a\x00b.ts"}).status_code == 400
+
+    def test_directory_is_404_without_leaking_server_paths(self, client):
+        response = client.get("/api/file-content", params={"path": "auth"})
+        assert response.status_code == 404
+        assert "/" not in response.json()["detail"]
+
+
+@pytest.fixture
+def repo_root(monkeypatch, tmp_path):
+    """Point file-content at a throwaway root so tests can place special files in it."""
+    import main
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "ok.py").write_text("x = 1\n")
+    (tmp_path / "outside.env").write_text("KEY=1\n")
+    monkeypatch.setattr(main, "active_repo_path", lambda: root)
+    return root
+
+
+class TestFileContentSpecialFiles:
+    def test_fifo_inside_the_root_is_refused_without_blocking(self, client, repo_root):
+        import os
+
+        os.mkfifo(repo_root / "pipe")
+        assert client.get("/api/file-content", params={"path": "pipe"}).status_code == 404
+
+    def test_symlink_to_dev_zero_is_rejected(self, client, repo_root):
+        (repo_root / "zero").symlink_to("/dev/zero")
+        assert client.get("/api/file-content", params={"path": "zero"}).status_code == 400
+
+    def test_symlink_out_of_the_root_is_rejected(self, client, repo_root):
+        (repo_root / "leak").symlink_to(repo_root.parent / "outside.env")
+        assert client.get("/api/file-content", params={"path": "leak"}).status_code == 400
+
+    def test_oversized_regular_file_is_refused(self, client, repo_root):
+        """A zip bomb's padding file is a regular file inside the root: same DoS as /dev/zero."""
+        import indexer
+
+        with (repo_root / "pad.txt").open("wb") as handle:
+            handle.truncate(indexer.MAX_FILE_SIZE_BYTES + 1)
+        assert client.get("/api/file-content", params={"path": "pad.txt"}).status_code == 413
+
+    def test_regular_file_is_served(self, client, repo_root):
+        assert client.get("/api/file-content", params={"path": "ok.py"}).json()["content"] == "x = 1\n"
+
+
+class TestFrontendRoutes:
+    """The SPA fallback joined the URL path to dist/ unchecked: `/..%2f.env` served .env."""
+
+    @pytest.fixture
+    def spa(self, tmp_path):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import main
+
+        dist = tmp_path / "dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_text("<html>spa</html>")
+        (dist / "favicon.svg").write_text("<svg/>")
+        (tmp_path / ".env").write_text("GROQ_API_KEY=stand-in-secret\n")
+        app = FastAPI()
+        main.mount_frontend(app, dist)
+        return TestClient(app)
+
+    def test_serves_a_real_file_from_dist(self, spa):
+        assert spa.get("/favicon.svg").text == "<svg/>"
+
+    def test_unknown_route_falls_back_to_index(self, spa):
+        assert spa.get("/some/client/route").text == "<html>spa</html>"
+
+    # A bare "//etc/hosts" is a scheme-relative URL (host "etc") to httpx, so the
+    # absolute-path case needs the full URL to keep the double slash in the path.
+    @pytest.mark.parametrize(
+        "raw_path",
+        ["/..%2f.env", "/%2e%2e/.env", "/%2e%2e%2f.env", "http://testserver//etc/hosts"],
+    )
+    def test_traversal_out_of_dist_is_refused(self, spa, raw_path):
+        response = spa.get(raw_path)
+        assert response.status_code == 404
+        assert "stand-in-secret" not in response.text
+        assert "localhost" not in response.text  # /etc/hosts
+
 
 class TestSearch:
     def test_empty_query_is_handled(self, client):

@@ -43,8 +43,9 @@ from git_index import (
     is_git_repo,
     resolve_sha,
 )
-from indexer import build_index, is_ignored_directory, should_index_file
+from indexer import MAX_FILE_SIZE_BYTES, build_index, is_ignored_directory, should_index_file
 from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
+from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
 from search_index import DEFAULT_CONFIG_NAME, SearchIndex, get_config
 from text_utils import get_language
 
@@ -591,19 +592,21 @@ async def get_tree():
 @app.get("/api/file-content")
 @app.get("/file-content")
 async def get_file_content(path: str):
-    root = active_repo_path().resolve()
-    # `root / path` alone lets `?path=../../etc/passwd` escape the indexed repo, so
-    # resolve first and require the result to stay inside the root.
-    full_path = (root / path).resolve()
-    if not full_path.is_relative_to(root):
-        raise HTTPException(status_code=400, detail="Path escapes the indexed repository")
-    if not full_path.exists():
+    try:
+        full_path = resolve_inside(active_repo_path(), path)
+    except PathEscapesRoot as exc:
+        raise HTTPException(status_code=400, detail="Path escapes the indexed repository") from exc
+    if not is_regular_file(full_path):
         raise HTTPException(status_code=404, detail="File not found")
+    # Same cap the indexer applies: anything bigger is not in the tree, and reading a
+    # zip bomb's padding file into memory is the /dev/zero DoS by another route.
+    if full_path.stat().st_size > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large to preview")
 
     try:
         content = full_path.read_text(encoding="utf-8", errors="ignore")
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not read file") from exc
 
     return {
         "path": path,
@@ -950,26 +953,33 @@ async def get_index_job(job_id: str):
     return {"job": job.as_dict()}
 
 
-if FRONTEND_DIST_DIR.exists():
-    assets_dir = FRONTEND_DIST_DIR / "assets"
+def mount_frontend(target: FastAPI, dist_dir: Path) -> None:
+    """Serve the built SPA from ``dist_dir``. Registered last so API routes win."""
+    assets_dir = dist_dir / "assets"
     if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+        target.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
 
-    @app.get("/")
+    @target.get("/")
     async def serve_frontend_root():
-        return FileResponse(FRONTEND_DIST_DIR / "index.html")
+        return FileResponse(dist_dir / "index.html")
 
-
-    @app.get("/{full_path:path}")
+    @target.get("/{full_path:path}")
     async def serve_frontend_app(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
 
-        requested_path = FRONTEND_DIST_DIR / full_path
-        if requested_path.is_file():
+        try:
+            requested_path = resolve_inside(dist_dir, full_path)
+        except PathEscapesRoot as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        if is_regular_file(requested_path):
             return FileResponse(requested_path)
 
-        return FileResponse(FRONTEND_DIST_DIR / "index.html")
+        return FileResponse(dist_dir / "index.html")
+
+
+if FRONTEND_DIST_DIR.exists():
+    mount_frontend(app, FRONTEND_DIST_DIR)
 
 
 if __name__ == "__main__":
