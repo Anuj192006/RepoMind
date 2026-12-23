@@ -181,6 +181,52 @@ class TestSearch:
             assert not item["code"].lstrip().startswith("# path:")
 
 
+class TestShippedRetrievalDefaults:
+    """The deployment target is Render's 512 MB free tier, so the shipped defaults
+    are the configuration that fits there: the ast chunker is OOM-killed on
+    django-sized uploads in 512 MB, and without sentence-transformers `hybrid` fuses
+    hashing vectors that score below bm25_only (hit@5 0.721 vs 0.756). Better
+    configurations are opt-in through the environment. See docs/adr/0001."""
+
+    def test_unset_environment_gives_the_512mb_configuration(self):
+        import main
+
+        assert main.retrieval_settings({}) == ("bm25_only", "legacy")
+
+    def test_blank_values_count_as_unset(self):
+        import main
+
+        env = {"REPOMIND_RETRIEVAL_CONFIG": "  ", "REPOMIND_CHUNKER": ""}
+        assert main.retrieval_settings(env) == ("bm25_only", "legacy")
+
+    def test_shipped_default_uses_no_vectors(self):
+        import main
+
+        config_name, chunker = main.retrieval_settings({})
+        config = main.get_config(config_name, chunker=chunker)
+        assert config.use_vector is False
+        assert config.rerank is False
+
+    def test_local_override_is_respected(self):
+        import main
+
+        env = {"REPOMIND_RETRIEVAL_CONFIG": "hybrid", "REPOMIND_CHUNKER": "ast"}
+        assert main.retrieval_settings(env) == ("hybrid", "ast")
+
+    def test_unknown_chunker_fails_at_startup(self):
+        """Previously any unknown value silently meant legacy."""
+        import main
+
+        with pytest.raises(ValueError, match="REPOMIND_CHUNKER"):
+            main.retrieval_settings({"REPOMIND_CHUNKER": "AST"})
+
+    def test_unknown_config_fails_at_startup(self):
+        import main
+
+        with pytest.raises(KeyError, match="hybird"):
+            main.retrieval_settings({"REPOMIND_RETRIEVAL_CONFIG": "hybird"})
+
+
 class TestIndexJobsDisabled:
     """index-jobs lets the caller choose the indexed root, and file-content's
     containment is relative to that root: pointing it at the project dir made

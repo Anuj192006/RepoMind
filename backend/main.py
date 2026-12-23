@@ -46,7 +46,7 @@ from git_index import (
 from indexer import MAX_FILE_SIZE_BYTES, build_index, is_ignored_directory, should_index_file
 from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
-from search_index import DEFAULT_CONFIG_NAME, SearchIndex, get_config
+from search_index import SearchIndex, get_config
 from text_utils import get_language
 
 try:
@@ -131,11 +131,30 @@ UPLOAD_TIMEOUT_SECONDS = 120
 GROQ_TIMEOUT_SECONDS = 45
 MAX_GROQ_CHUNK_CHARS = 1800
 
-# Which retrieval pipeline serves /api/search. "hybrid" fuses BM25 and vector ranks
-# with RRF; "bm25_only" is the pre-hybrid behaviour and needs no embedding provider.
-RETRIEVAL_CONFIG_NAME = os.getenv("REPOMIND_RETRIEVAL_CONFIG", DEFAULT_CONFIG_NAME)
+# The shipped defaults are chosen for the deployment target, Render's 512 MB free
+# tier, not for retrieval quality (docs/adr/0001-shipped-defaults-fit-512mb.md):
+# - the ast chunker is OOM-killed on django-sized uploads in 512 MB; legacy is not;
+# - without sentence-transformers, "hybrid" fuses hashing vectors and scores below
+#   bm25_only (hit@5 0.721 vs 0.756), and torch itself does not fit in 512 MB.
+# Local work opts in: REPOMIND_RETRIEVAL_CONFIG=hybrid, REPOMIND_CHUNKER=ast,
+# REPOMIND_EMBEDDING_PROVIDER=local.
+SHIPPED_RETRIEVAL_CONFIG = "bm25_only"
+SHIPPED_CHUNKER = "legacy"
+CHUNKERS = ("ast", "legacy")
+
+
+def retrieval_settings(env: Mapping[str, str] = os.environ) -> tuple[str, str]:
+    """(retrieval config name, chunker) from the environment; unknown values fail."""
+    config_name = env.get("REPOMIND_RETRIEVAL_CONFIG", "").strip() or SHIPPED_RETRIEVAL_CONFIG
+    chunker = env.get("REPOMIND_CHUNKER", "").strip() or SHIPPED_CHUNKER
+    if chunker not in CHUNKERS:
+        raise ValueError(f"REPOMIND_CHUNKER must be one of {CHUNKERS}, got {chunker!r}")
+    get_config(config_name)  # raises KeyError naming the known configs
+    return config_name, chunker
+
+
+RETRIEVAL_CONFIG_NAME, CHUNKER = retrieval_settings()
 EMBEDDING_PROVIDER = os.getenv("REPOMIND_EMBEDDING_PROVIDER", "auto")
-CHUNKER = os.getenv("REPOMIND_CHUNKER", "ast")
 
 
 def utc_now_iso() -> str:

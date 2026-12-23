@@ -27,9 +27,9 @@ Point RepoMind at a repository — upload a `.zip` or index a local git checkout
 
 | Configuration | Where it runs | Hit@5 | Hit@10 | MRR |
 | --- | --- | --- | --- | --- |
-| `bm25_only`, `legacy` chunker | **Live demo** (Render free tier, 512 MB) | 0.523 | 0.593 | 0.416 |
+| `bm25_only`, `legacy` chunker | **Shipped default and live demo** (Render free tier, 512 MB) | 0.523 | 0.593 | 0.416 |
 | `bm25_only`, `ast` chunker | Local; does not yet fit in 512 MB on large repos | 0.756 | 0.895 | 0.562 |
-| `hybrid`, `ast` chunker, hashing vectors | Docker image default | 0.721 | 0.802 | 0.528 |
+| `hybrid`, `ast` chunker, hashing vectors | Opt-in, without sentence-transformers installed | 0.721 | 0.802 | 0.528 |
 | `hybrid`, `ast` chunker, MiniLM vectors | Local only, never deployed | 0.860 | 0.872 | 0.649 |
 | `hybrid_rerank` | Needs a Groq API key | not measured | | |
 
@@ -41,9 +41,11 @@ python eval/run_eval.py --configs bm25_only hybrid --embedding-provider hashing 
 python eval/run_eval.py --embedding-provider local                # row 4, needs requirements-embeddings.txt
 ```
 
-**Why the live demo runs the weakest row.** In a 512 MB container the tree-sitter chunker is OOM-killed on a django-sized upload (40k chunks), which the legacy chunker survives at a 392 MiB peak. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory. Fixing the tree-sitter chunker's memory use is the next piece of work, because it is worth +23 points of Hit@5 on the live demo with no new dependency.
+**Why the shipped default is the weakest row.** In a 512 MB container the tree-sitter chunker is OOM-killed on a django-sized upload (40k chunks), which the legacy chunker survives at a 392 MiB peak. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory. Fixing the tree-sitter chunker's memory use is the next piece of work, because it is worth +23 points of Hit@5 on the live demo with no new dependency.
 
-**The Docker default is worse than turning vectors off** (0.721 vs 0.756 Hit@5). Without `sentence-transformers` installed, the app falls back to a hashing provider: a bag-of-tokens projection, not a semantic model. Fusing its ranking with BM25's makes BM25's worse. This is a known defect, not a design choice. Until it is fixed, set `REPOMIND_RETRIEVAL_CONFIG=bm25_only` on any deployment without `sentence-transformers`.
+The defaults are chosen for that 512 MB target, not for quality; [ADR 0001](docs/adr/0001-shipped-defaults-fit-512mb.md) has the measurements. For local work, opt in with `REPOMIND_CHUNKER=ast`, `REPOMIND_RETRIEVAL_CONFIG=hybrid` and `REPOMIND_EMBEDDING_PROVIDER=local` in `.env`.
+
+**Hybrid without MiniLM is worse than turning vectors off** (0.721 vs 0.756 Hit@5). Without `sentence-transformers` installed, the app falls back to a hashing provider: a bag-of-tokens projection, not a semantic model. Fusing its ranking with BM25's makes BM25's worse. It is no longer the default, but opting in to `hybrid` without `sentence-transformers` still gets it; that is a known defect.
 
 ### What moved the numbers
 
@@ -228,8 +230,8 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `REPOMIND_RETRIEVAL_CONFIG` | `hybrid` | `bm25_only`, `vector_only`, `hybrid`, `hybrid_weighted`, `hybrid_rerank` |
-| `REPOMIND_CHUNKER` | `ast` | `ast` (tree-sitter) or `legacy` (regex) |
+| `REPOMIND_RETRIEVAL_CONFIG` | `bm25_only` | `bm25_only`, `vector_only`, `hybrid`, `hybrid_weighted`, `hybrid_rerank` |
+| `REPOMIND_CHUNKER` | `legacy` | `ast` (tree-sitter) or `legacy` (regex); anything else fails at startup |
 | `REPOMIND_EMBEDDING_PROVIDER` | `auto` | `auto`, `local`, `hashing` |
 | `REPOMIND_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Any sentence-transformers model |
 | `REPOMIND_EMBED_CACHE` | `.cache/embeddings` | Vector cache location |
@@ -239,7 +241,7 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model used for reranking |
 | `CORS_ALLOW_ORIGINS` | `*` | Comma-separated origins |
 
-`REPOMIND_RETRIEVAL_CONFIG=bm25_only REPOMIND_CHUNKER=legacy` selects lexical-only search with the original regex chunker. That is the live demo's configuration, because it is the one that fits in 512 MB.
+The retrieval and chunker defaults are the configuration that fits in 512 MB, not the best-scoring one; see [ADR 0001](docs/adr/0001-shipped-defaults-fit-512mb.md).
 
 ## Docker
 
@@ -248,7 +250,7 @@ docker build -t repomind .
 docker run -p 8000:8000 repomind
 ```
 
-The image builds the frontend, installs the core backend requirements and serves both from port 8000. It does **not** include `sentence-transformers`, so it runs on the hashing provider, and its default `hybrid` config scores below `bm25_only` (see Retrieval quality). Run it with `-e REPOMIND_RETRIEVAL_CONFIG=bm25_only` until that is fixed. Adding `requirements-embeddings.txt` to the image gives real embeddings, but torch will not fit in a 512 MB free-tier instance.
+The image builds the frontend, installs the core backend requirements and serves both from port 8000. It does **not** include `sentence-transformers`, and with no `-e` flags it runs the shipped default, `bm25_only` with the `legacy` chunker. Adding `requirements-embeddings.txt` to the image gives real embeddings, but torch will not fit in a 512 MB free-tier instance.
 
 ## Known limitations
 

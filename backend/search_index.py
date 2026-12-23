@@ -111,8 +111,6 @@ CONFIGS: Dict[str, RetrievalConfig] = {
     ),
 }
 
-DEFAULT_CONFIG_NAME = "hybrid"
-
 
 def get_config(name: str, **overrides) -> RetrievalConfig:
     if name not in CONFIGS:
