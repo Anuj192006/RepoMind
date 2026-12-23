@@ -120,7 +120,10 @@ PROJECT_ROOT = BACKEND_DIR.parent
 DEFAULT_FIXTURES_PATH = BACKEND_DIR / "fixtures"
 FRONTEND_DIST_DIR = PROJECT_ROOT / "dist"
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+# Groq shut llama-3.1-8b-instant down for free and developer tiers on 2026-08-16 and
+# names openai/gpt-oss-20b as its replacement.
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+GROQ_MODEL = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
 LOCAL_CANDIDATE_LIMIT = 25
 FINAL_RESULT_LIMIT = 8
 UPLOAD_TIMEOUT_SECONDS = 120

@@ -220,7 +220,7 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 | `REPOMIND_EMBED_CACHE` | `.cache/embeddings` | Vector cache location |
 | `REPOMIND_STATE_DIR` | `.repomind_index` | Job records |
 | `REPOMIND_ALLOWED_INDEX_ROOTS` | — | Extra directories `repoPath` may point at |
-| `GROQ_MODEL` | `llama-3.1-8b-instant` | Groq model used for reranking |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model used for reranking |
 | `CORS_ALLOW_ORIGINS` | `*` | Comma-separated origins |
 
 If anything regresses in the field, `REPOMIND_RETRIEVAL_CONFIG=bm25_only REPOMIND_CHUNKER=legacy` restores the pre-hybrid behaviour exactly.
