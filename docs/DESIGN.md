@@ -34,6 +34,9 @@ the limit it was run three times. Corpora: fastapi 0.115.0 (about 6.4k chunks), 
 | **After chunk slimming** | `ast` + `bm25_only` | fastapi, then react | **277 MiB** | survived |
 | **After chunk slimming** | `legacy` + `bm25_only` | django | **326 MiB** | survived |
 | **After chunk slimming** | `legacy` + `bm25_only` | fastapi, then django | **348 MiB** | survived |
+| **One index at a time** (ADR 0006) | `ast` + `bm25_only` | fastapi, then django | **310.5, 320.8 MiB** | survived |
+| **One index at a time** (ADR 0006) | `ast` + `bm25_only` | django, then django | **313.5, 322.0 MiB** | survived |
+| **One index at a time** (ADR 0006) | `ast` + `bm25_only` | react, fastapi, then django | **311.1 MiB** | survived |
 
 Idle, the server sits at 43–46 MiB. Chunk slimming is described in ADR 0002: the
 stored `embed_text` copy was removed, per-file `path_terms` are shared, and term
@@ -124,17 +127,21 @@ Two limits on this verdict:
 - Running the django sequence on the live instance would settle it. That was not done,
   deliberately: large uploads are not run against production.
 
-The fix for both, if a tighter figure is needed, is the upload limits planned next. A
-chunk cap makes the worst case a configured number instead of an extrapolation.
+**Update, upload limits (ADR 0006).** Two changes since this verdict move it in the
+safe direction. The index is now dropped before a new one is built, which brought the
+fastapi-then-django peak from 367–370 MiB to 310–321 MiB on arm64. A 50,000-chunk cap
+makes the worst case a configured number: 364–381 MiB on arm64 and 387–404 MiB projected
+for amd64, by scaling django's growth linearly to the cap. That is still an
+extrapolation from django to the cap, but no longer to an unbounded upload.
 
 **CPU, not memory, may be the first limit on Render.** The instance has 0.15 CPU. The
 reference upload took 5.4–6.3 s on Render against 0.3 s in local Docker, and a search
 1.36–1.65 s against 0.08 s. The Render times include network transfer, so the slowdown is an
 upper bound. If it held, a django-sized upload (about 10 s locally) would run past the
 frontend's 180 s upload timeout. That has not been tested, deliberately: large uploads
-are not run against production. The server enforces no timeout of its own
-(`UPLOAD_TIMEOUT_SECONDS` in `main.py` is never used), and the synchronous upload blocks
-the event loop for every user while it runs.
+are not run against production. Since ADR 0006 the server stops at 150 s with a 504 and
+reloads the sample repository, and indexing runs in a worker thread: during a django
+upload in local Docker, `/api/health` answered in at most 0.10 s, down from 12.4 s.
 
 ### What these numbers do and do not show
 
@@ -149,6 +156,6 @@ the event loop for every user while it runs.
   way; the borderline rows were repeated.
 - **django is the largest repo measured.** The ceiling for a larger repository is an
   extrapolation from these points, not a measurement.
-- **Old and new index overlap during a re-upload.** The previous index stays alive until
-  the new one is built, about 40 MiB on fastapi then django. Dropping it first would
-  lower re-upload peaks. It was not needed for the margin above, so it is not done.
+- **Old and new index no longer overlap.** Until ADR 0006 the previous index stayed
+  alive until the new one was built. It is now dropped first, so the rows above that
+  ADR include a second index during a re-upload and the rows after it do not.

@@ -253,7 +253,7 @@ The image builds the frontend, installs the core backend requirements and serves
 ## Known limitations
 
 - **Single in-memory index.** One repository at a time, held in process memory, lost on restart. Jobs persist; the index does not.
-- **The UI still uploads synchronously.** `POST /api/upload-repo` chunks *and* embeds inline, so a large zip can approach the frontend's 180 s upload timeout (1624 chunks ≈ 8 s of embedding with the local model). `POST /api/index-jobs` is the async path, but the workspace UI does not use it yet.
+- **Uploads are bounded and held open.** A zip may be at most 30 MiB, 150 MiB extracted and 50,000 chunks, and indexing stops at 150 s (ADR 0006). Only one repository is indexed at a time; a second upload gets a 409. Indexing runs in a worker thread so other requests are served, but the upload request stays open until it finishes. On the live instance's 0.15 CPU, a django-sized repository may hit the 150 s limit.
 - **Lexical scoring is O(chunks) per query in Python.** ~140 ms p50 on a 1600-chunk repo, and it grows linearly. The fuzzy `SequenceMatcher` pass is the bulk of it.
 - **Renames cost a full re-embed** of the renamed file, because the file path is part of the embedded context header.
 - **`hybrid_rerank` is unmeasured.** It needs a Groq API key; the eval harness marks the row rather than reporting hybrid's numbers under a reranked label.

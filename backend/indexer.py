@@ -13,6 +13,7 @@ harness uses to measure the AST chunker's contribution.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence
 
@@ -27,6 +28,14 @@ from search_index import SearchIndex
 from text_utils import get_language
 
 MAX_FILE_SIZE_BYTES = 1_500_000
+
+
+class IndexTooLarge(ValueError):
+    """More chunks than the configured cap: the repository would not fit in memory."""
+
+
+class IndexingTimedOut(TimeoutError):
+    """Chunking passed its deadline."""
 
 IGNORED_FOLDERS = {
     "node_modules",
@@ -216,16 +225,29 @@ def chunk_file(relative_path: str, content: str, *, chunker: str = "ast") -> Lis
     return chunks or fallback_chunk(relative_path, content)
 
 
-def build_chunks(repo_path: Path, *, chunker: str = "ast") -> List[Dict]:
+def build_chunks(
+    repo_path: Path,
+    *,
+    chunker: str = "ast",
+    max_chunks: Optional[int] = None,
+    deadline: Optional[float] = None,
+) -> List[Dict]:
+    """Chunk every indexable file. ``max_chunks`` and ``deadline`` (a ``time.monotonic()``
+    value) are checked per file, so a repository over either limit stops early instead
+    of finishing and then failing."""
     repo_path = Path(repo_path)
     all_chunks: List[Dict] = []
 
     for file_path in iter_source_files(repo_path):
+        if deadline is not None and time.monotonic() > deadline:
+            raise IndexingTimedOut(f"Indexing stopped after {len(all_chunks)} chunks: time limit reached")
         content = read_source(file_path)
         if content is None:
             continue
         relative_path = file_path.relative_to(repo_path).as_posix()
         all_chunks.extend(chunk_file(relative_path, content, chunker=chunker))
+        if max_chunks is not None and len(all_chunks) > max_chunks:
+            raise IndexTooLarge(f"Repository has more than {max_chunks} chunks")
 
     return all_chunks
 
@@ -236,9 +258,11 @@ def build_index(
     chunker: str = "ast",
     index: Optional[SearchIndex] = None,
     commit_sha: Optional[str] = None,
+    max_chunks: Optional[int] = None,
+    deadline: Optional[float] = None,
 ) -> SearchIndex:
     repo_path = Path(repo_path)
-    chunks = build_chunks(repo_path, chunker=chunker)
+    chunks = build_chunks(repo_path, chunker=chunker, max_chunks=max_chunks, deadline=deadline)
     # `index or SearchIndex()` would be wrong: an empty SearchIndex is falsy via
     # __len__, so a caller's fresh index would be silently replaced.
     target = index if index is not None else SearchIndex()

@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Search, Folder, File, History, Hash, Clock, ArrowLeft, Upload, RefreshCw, FileCode, Terminal, AlertCircle } from 'lucide-react'
 import { Button } from '../ui/Button'
 import Editor from '@monaco-editor/react'
-import { apiRequest, getApiBaseUrl, getErrorMessage } from '../../lib/api'
+import { ApiError, apiRequest, getApiBaseUrl, getErrorMessage } from '../../lib/api'
 
 const API_BASE_URL = getApiBaseUrl()
 const TREE_TIMEOUT_MS = 70000
@@ -139,6 +139,7 @@ export const Workspace = ({ onBack }) => {
   const [searchMessage, setSearchMessage] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
   const [apiError, setApiError] = useState('')
+  const [uploadError, setUploadError] = useState('')
   const [backendIndexStatus, setBackendIndexStatus] = useState('idle')
   const [isBootstrapping, setIsBootstrapping] = useState(true)
   const [isWaitingOnBackend, setIsWaitingOnBackend] = useState(false)
@@ -378,6 +379,7 @@ export const Workspace = ({ onBack }) => {
 
     setIsUploading(true)
     setApiError('')
+    setUploadError('')
     setSearchMessage('')
 
     const formData = new FormData()
@@ -400,7 +402,18 @@ export const Workspace = ({ onBack }) => {
       setSelectedFilePath(null)
       setStatusMessage(data.message || 'Repository indexed successfully.')
     } catch (error) {
-      setApiError(getErrorMessage(error, 'Upload failed.'))
+      if (error instanceof ApiError && error.status) {
+        // The server answered and refused the upload (too large, busy, timed out). It is
+        // not a connection problem, and the server has gone back to the sample repo.
+        await fetchBackendState({ silent: true })
+        setResults([])
+        setSelectedResult(null)
+        setFileContent(null)
+        setSelectedFilePath(null)
+        setUploadError(getErrorMessage(error, 'Upload failed.'))
+      } else {
+        setApiError(getErrorMessage(error, 'Upload failed.'))
+      }
     } finally {
       setIsUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
@@ -409,6 +422,7 @@ export const Workspace = ({ onBack }) => {
 
   const handleReset = async () => {
     setApiError('')
+    setUploadError('')
 
     try {
       const data = await withBackendLoader(
@@ -616,6 +630,10 @@ export const Workspace = ({ onBack }) => {
                   actionLabel="Retry"
                   onAction={() => fetchBackendState()}
                 />
+              ) : null}
+
+              {!apiError && uploadError ? (
+                <StatusBanner tone="error" title="Upload rejected" message={uploadError} />
               ) : null}
 
               {!apiError && statusMessage ? (

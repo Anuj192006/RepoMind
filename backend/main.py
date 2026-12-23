@@ -15,12 +15,13 @@ This module owns the FastAPI app, the Groq reranking call, and the single active
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
 import tempfile
+import threading
 import time
-import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, File as FastAPIFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -45,10 +47,26 @@ from git_index import (
 )
 from chunking import grammar_status
 from embeddings import sentence_transformers_available
-from indexer import MAX_FILE_SIZE_BYTES, build_index, is_ignored_directory, should_index_file
+from indexer import (
+    MAX_FILE_SIZE_BYTES,
+    IndexingTimedOut,
+    IndexTooLarge,
+    build_index,
+    is_ignored_directory,
+    should_index_file,
+)
 from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
 from runtime_stats import memory_snapshot
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
+from uploads import (
+    ArchiveRejected,
+    ArchiveTooLarge,
+    UploadBodyLimit,
+    UploadLimits,
+    UploadTooLarge,
+    extract_zip,
+    save_upload,
+)
 from search_index import SearchIndex, get_config
 from text_utils import get_language
 
@@ -112,6 +130,14 @@ def parse_allowed_origins() -> List[str]:
 
 app = FastAPI(title="RepoMind Backend")
 allow_origins = parse_allowed_origins()
+# Registered before CORS so CORS stays the outermost layer. The early 413 for a declared
+# Content-Length is sent by this middleware itself; outside CORS it would carry no CORS
+# headers and the cross-origin frontend would see a network error instead.
+app.add_middleware(
+    UploadBodyLimit,
+    paths={"/api/upload-repo", "/upload-repo"},
+    max_bytes=lambda: UPLOAD_LIMITS.max_zip_bytes,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allow_origins,
@@ -132,7 +158,18 @@ DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 GROQ_MODEL = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
 LOCAL_CANDIDATE_LIMIT = 25
 FINAL_RESULT_LIMIT = 8
-UPLOAD_TIMEOUT_SECONDS = 120
+# Upload and indexing limits (docs/adr/0006-upload-and-indexing-limits.md).
+UPLOAD_LIMITS = UploadLimits()
+# django (41k chunks) peaks at 310-322 MiB in 512 MB Docker; scaled to 50k chunks that
+# is 387-404 MiB projected on Render. The cap makes the worst case a configured number.
+MAX_INDEX_CHUNKS = 50_000
+# Below the frontend's 180 s upload timeout, so the server answers before the client
+# gives up. Checked between files while chunking.
+INDEX_TIMEOUT_SECONDS = 150
+# One indexing job at a time: the index is shared, and two concurrent builds would
+# double peak memory on a 512 MB instance.
+INDEX_LOCK = threading.Lock()
+logger = logging.getLogger("repomind")
 GROQ_TIMEOUT_SECONDS = 45
 MAX_GROQ_CHUNK_CHARS = 1800
 
@@ -274,32 +311,61 @@ def effective_config():
     return retrieval_config
 
 
-def index_repository(path: Path, *, reason: str = "manual", commit_sha: Optional[str] = None) -> None:
+def unload_active_index(message: str, *, repo_path: Optional[Path] = None) -> None:
+    """Stop serving the current index; searches get an "indexing" message meanwhile.
+
+    Called before an upload deletes the previous upload's files, so no search returns
+    results that can no longer be opened, and again before a build. Holding the old
+    index until the new one was ready also cost about 40 MiB at peak on fastapi then
+    django.
+    """
+    global ACTIVE_INDEX
+
+    update_index_state("indexing", message=message, repo_path=repo_path, chunk_count=0)
+    ACTIVE_INDEX = SearchIndex()
+
+
+def index_repository(
+    path: Path,
+    *,
+    reason: str = "manual",
+    commit_sha: Optional[str] = None,
+    max_chunks: Optional[int] = None,
+    deadline: Optional[float] = None,
+) -> None:
+    """Build a fresh index for ``path`` and make it the active one.
+
+    The previous index is dropped first rather than kept until the new one is ready
+    (see ``unload_active_index``). The new index is swapped in by rebinding one name,
+    so a search running in another thread sees either no index or the new one, never
+    a half-built one.
+    """
+    global ACTIVE_INDEX
+
     path = Path(path)
-    update_index_state(
-        "indexing",
-        message=f"Parsing and indexing {path.name} for AI search...",
-        repo_path=path,
-        chunk_count=0,
-    )
+    unload_active_index(f"Parsing and indexing {path.name}...", repo_path=path)
 
     try:
-        build_index(path, chunker=CHUNKER, index=ACTIVE_INDEX, commit_sha=commit_sha)
-        prepare_vectors(ACTIVE_INDEX)
-        update_index_state(
-            "ready",
-            message=f"Indexed {len(ACTIVE_INDEX)} chunks for AI reranking.",
-            repo_path=path,
-            chunk_count=len(ACTIVE_INDEX),
-            commit_sha=commit_sha,
+        new_index = build_index(
+            path, chunker=CHUNKER, commit_sha=commit_sha, max_chunks=max_chunks, deadline=deadline
         )
-    except Exception as exc:
-        update_index_state(
-            "error",
-            message=f"Failed to index repository: {exc}",
-            repo_path=path,
-        )
+        prepare_vectors(new_index)
+    except (IndexTooLarge, IndexingTimedOut) as exc:
+        update_index_state("error", message=str(exc), repo_path=path)
         raise
+    except Exception:
+        # Exception text can carry server paths; /api/health is public.
+        update_index_state("error", message="Failed to index repository.", repo_path=path)
+        raise
+
+    ACTIVE_INDEX = new_index
+    update_index_state(
+        "ready",
+        message=f"Indexed {len(new_index)} chunks.",
+        repo_path=path,
+        chunk_count=len(new_index),
+        commit_sha=commit_sha,
+    )
 
     print(
         f"Indexed {len(ACTIVE_INDEX)} chunks from {path} "
@@ -665,48 +731,86 @@ async def get_file_content(path: str):
     }
 
 
-@app.post("/api/upload-repo")
-@app.post("/upload-repo")
-async def upload_repo(file: UploadFile = FastAPIFile(...)):
+def _reload_sample_repo() -> None:
+    """Leave the shared index on the sample repository, never empty or half-built."""
+    cleanup_temp_repo()
+    index_repository(DEFAULT_FIXTURES_PATH, reason="reset")
+
+
+def _index_uploaded_zip(source) -> Dict[str, object]:
+    """Runs in a worker thread, so the event loop keeps serving while this works."""
     global active_temp_dir
 
-    if not file.filename or not file.filename.endswith(".zip"):
-        raise HTTPException(status_code=400, detail="Only .zip files allowed")
-
+    unload_active_index("Receiving the uploaded repository...")
     cleanup_temp_repo()
-    temp_dir = Path(tempfile.mkdtemp())
-    zip_path = temp_dir / "repo.zip"
+    temp_dir = Path(tempfile.mkdtemp(prefix="repomind-upload-"))
+    deadline = time.monotonic() + INDEX_TIMEOUT_SECONDS
+
+    def fail(status: int, detail: str) -> HTTPException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        try:
+            _reload_sample_repo()
+        except Exception:
+            # Still answer with the original, sanitised error; never this one's text.
+            logger.exception("Reloading the sample repository after a failed upload failed")
+        return HTTPException(status_code=status, detail=detail)
 
     try:
-        with zip_path.open("wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
+        zip_path = temp_dir / "repo.zip"
+        save_upload(source, zip_path, max_bytes=UPLOAD_LIMITS.max_zip_bytes)
         extract_path = temp_dir / "extracted"
-        with zipfile.ZipFile(zip_path, "r") as zip_ref:
-            zip_ref.extractall(extract_path)
+        extract_zip(zip_path, extract_path, UPLOAD_LIMITS)
+        zip_path.unlink()
 
-        extracted_items = list(extract_path.iterdir())
+        extracted_items = list(extract_path.iterdir()) if extract_path.exists() else []
         if len(extracted_items) == 1 and extracted_items[0].is_dir():
             final_repo_path = extracted_items[0]
         else:
             final_repo_path = extract_path
 
-        index_repository(final_repo_path, reason="upload")
-        active_temp_dir = temp_dir
-        return {
-            "message": "Repository indexed successfully.",
-            "chunk_count": len(ACTIVE_INDEX),
-        }
+        index_repository(final_repo_path, reason="upload", max_chunks=MAX_INDEX_CHUNKS, deadline=deadline)
+    except (UploadTooLarge, ArchiveTooLarge, IndexTooLarge) as exc:
+        raise fail(413, str(exc)) from exc
+    except ArchiveRejected as exc:
+        raise fail(400, str(exc)) from exc
+    except IndexingTimedOut as exc:
+        raise fail(
+            504, f"Indexing took longer than {INDEX_TIMEOUT_SECONDS} s on this server. Try a smaller repository."
+        ) from exc
     except Exception as exc:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Upload indexing failed")
+        raise fail(500, "Indexing failed.") from exc
+
+    active_temp_dir = temp_dir
+    return {"message": "Repository indexed successfully.", "chunk_count": len(ACTIVE_INDEX)}
+
+
+def _busy() -> HTTPException:
+    return HTTPException(status_code=409, detail="Another repository is being indexed. Try again in a moment.")
+
+
+@app.post("/api/upload-repo")
+@app.post("/upload-repo")
+async def upload_repo(file: UploadFile = FastAPIFile(...)):
+    if not file.filename or not file.filename.endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Only .zip files allowed")
+    if not INDEX_LOCK.acquire(blocking=False):
+        raise _busy()
+    try:
+        return await run_in_threadpool(_index_uploaded_zip, file.file)
+    finally:
+        INDEX_LOCK.release()
 
 
 @app.get("/api/reset")
 @app.get("/reset")
 async def reset_repo():
-    cleanup_temp_repo()
-    index_repository(DEFAULT_FIXTURES_PATH, reason="reset")
+    if not INDEX_LOCK.acquire(blocking=False):
+        raise _busy()
+    try:
+        await run_in_threadpool(_reload_sample_repo)
+    finally:
+        INDEX_LOCK.release()
     return {"message": "Sample repository reloaded."}
 
 
@@ -718,9 +822,12 @@ async def search(query: SearchQuery):
         return SearchResponse(results=[], message="Enter a search query.")
 
     if not len(ACTIVE_INDEX):
+        if index_state["status"] == "indexing":
+            return SearchResponse(results=[], message="A repository is being indexed. Try again in a moment.")
         return SearchResponse(results=[], message="No repository indexed.")
 
-    candidates = get_local_candidates(user_query, limit=LOCAL_CANDIDATE_LIMIT)
+    # Scoring is CPU-bound (about 1.4 s on the live 0.15 CPU instance): off the event loop.
+    candidates = await run_in_threadpool(get_local_candidates, user_query, LOCAL_CANDIDATE_LIMIT)
     if not candidates:
         return SearchResponse(results=[], message="No matching chunks found in the indexed project.")
 

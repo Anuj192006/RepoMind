@@ -495,6 +495,222 @@ class TestIndexJobs:
         assert isinstance(payload["jobs"], list)
 
 
+def _zip_bytes(members):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _upload(client, data, name="proj.zip"):
+    return client.post("/api/upload-repo", files={"file": (name, data, "application/zip")})
+
+
+GOOD_ZIP = {"proj/src/handler.py": "def handle_upload(req):\n    return 1\n"}
+
+
+class TestUploadLimits:
+    """One request used to be able to take the 512 MB instance down (a 497 KB zip that
+    expands to 500 MB), and a large upload blocked every other request while it was
+    indexed. Every failure must also leave the sample repository loaded, because the
+    index is still shared by all visitors."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_sample(self, client):
+        yield
+        client.get("/api/reset")
+
+    @staticmethod
+    def _assert_sample_repo_loaded(client):
+        import main
+
+        health = client.get("/api/health").json()
+        assert health["repo_path"] == str(main.DEFAULT_FIXTURES_PATH)
+        assert health["indexed_chunks"] > 0
+
+    def test_declared_body_over_the_cap_is_refused_before_reading(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "UPLOAD_LIMITS", main.UploadLimits(max_zip_bytes=1024))
+        response = client.post(
+            "/api/upload-repo",
+            content=b"x" * 10,
+            headers={"content-type": "multipart/form-data; boundary=x", "content-length": str(10 * 1024 * 1024)},
+        )
+        assert response.status_code == 413
+        assert response.json() == {"detail": "Upload is over the 1 KiB limit"}
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_413_carries_cors_headers(self, client, monkeypatch, declared):
+        """The live frontend calls the API cross-origin. Without CORS headers on the 413,
+        the browser hides it and the page reports a network error instead."""
+        import main
+
+        monkeypatch.setattr(main, "UPLOAD_LIMITS", main.UploadLimits(max_zip_bytes=1024))
+        headers = {"content-type": "multipart/form-data; boundary=x", "origin": "https://frontend.example"}
+        if declared:
+            headers["content-length"] = str(10 * 1024 * 1024)
+            body = b"x" * 10
+        else:
+            body = iter([b"x" * 16 * 1024] * 8)
+        response = client.post("/api/upload-repo", content=body, headers=headers)
+        assert response.status_code == 413
+        assert response.headers.get("access-control-allow-origin") in {"*", "https://frontend.example"}
+
+    def test_streamed_body_over_the_cap_is_cut_off(self, client, monkeypatch):
+        """No Content-Length (chunked transfer): bytes are counted as they arrive."""
+        import main
+
+        monkeypatch.setattr(main, "UPLOAD_LIMITS", main.UploadLimits(max_zip_bytes=1024))
+
+        def body():
+            for _ in range(64):
+                yield b"x" * 16 * 1024
+
+        response = client.post(
+            "/api/upload-repo", content=body(), headers={"content-type": "multipart/form-data; boundary=x"}
+        )
+        assert response.status_code == 413
+        assert response.json() == {"detail": "Upload is over the 1 KiB limit"}
+
+    def test_zip_over_the_byte_cap_is_413(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "UPLOAD_LIMITS", main.UploadLimits(max_zip_bytes=200))
+        response = _upload(client, _zip_bytes({f"f{i}.py": f"x = {i}\n" * 50 for i in range(20)}))
+        assert response.status_code == 413
+        self._assert_sample_repo_loaded(client)
+
+    def test_zip_bomb_is_413_and_sample_repo_survives(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(
+            main, "UPLOAD_LIMITS", main.UploadLimits(max_total_bytes=256 * 1024, max_entry_bytes=200 * 1024)
+        )
+        bomb = _zip_bytes({f"b{i}.txt": b"\0" * (190 * 1024) for i in range(3)})
+        assert len(bomb) < 4096
+        response = _upload(client, bomb)
+        assert response.status_code == 413
+        assert response.json()["detail"] == "Archive is 570 KiB uncompressed; the limit is 256 KiB"
+        self._assert_sample_repo_loaded(client)
+
+    def test_unreadable_zip_is_400(self, client):
+        response = _upload(client, b"PK not really a zip")
+        assert response.status_code == 400
+        self._assert_sample_repo_loaded(client)
+
+    def test_too_many_chunks_is_413(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "MAX_INDEX_CHUNKS", 1)
+        response = _upload(client, _zip_bytes({"p/a.py": "def a():\n    pass\n\n\ndef b():\n    pass\n"}))
+        assert response.status_code == 413
+        assert "chunks" in response.json()["detail"]
+        self._assert_sample_repo_loaded(client)
+
+    def test_indexing_past_its_deadline_is_504(self, client, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "INDEX_TIMEOUT_SECONDS", -1)
+        response = _upload(client, _zip_bytes(GOOD_ZIP))
+        assert response.status_code == 504
+        self._assert_sample_repo_loaded(client)
+
+    def test_a_second_upload_while_indexing_is_409(self, client):
+        import main
+
+        assert main.INDEX_LOCK.acquire(blocking=False)
+        try:
+            response = _upload(client, _zip_bytes(GOOD_ZIP))
+        finally:
+            main.INDEX_LOCK.release()
+        assert response.status_code == 409
+
+    def test_unexpected_failure_does_not_leak_internals(self, client, monkeypatch):
+        import main
+
+        real_build_index = main.build_index
+
+        def explode_on_uploads(path, **kwargs):
+            if path != main.DEFAULT_FIXTURES_PATH:
+                raise RuntimeError("boom at /opt/render/project/src/secret")
+            return real_build_index(path, **kwargs)
+
+        monkeypatch.setattr(main, "build_index", explode_on_uploads)
+        response = _upload(client, _zip_bytes(GOOD_ZIP))
+        assert response.status_code == 500
+        assert "/opt" not in response.text and "boom" not in response.text
+        assert "/opt" not in client.get("/api/health").text
+        self._assert_sample_repo_loaded(client)
+
+    def test_failed_restore_still_answers_cleanly(self, client, monkeypatch):
+        import main
+
+        def explode(*args, **kwargs):
+            raise RuntimeError("boom at /opt/render/project/src/secret")
+
+        monkeypatch.setattr(main, "build_index", explode)
+        response = _upload(client, _zip_bytes(GOOD_ZIP))
+        assert response.status_code == 500
+        assert "boom" not in response.text
+
+    def test_previous_upload_is_not_served_once_its_files_are_deleted(self, client, monkeypatch):
+        """A re-upload deletes the previous upload's files before saving the new zip.
+        Searches now run while an upload is in progress, so an index still pointing at
+        those files would return results that cannot be opened."""
+        import main
+
+        assert client.post("/api/upload-repo", files={"file": ("a.zip", _zip_bytes(GOOD_ZIP), "application/zip")}).status_code == 200
+        previous_dir = main.active_temp_dir
+        seen = {}
+        real_extract = main.extract_zip
+
+        def recording_extract(*args, **kwargs):
+            seen["previous_files_exist"] = previous_dir.exists()
+            seen["served_chunks"] = len(main.ACTIVE_INDEX)
+            seen["status"] = main.index_state["status"]
+            return real_extract(*args, **kwargs)
+
+        monkeypatch.setattr(main, "extract_zip", recording_extract)
+        assert client.post("/api/upload-repo", files={"file": ("b.zip", _zip_bytes(GOOD_ZIP), "application/zip")}).status_code == 200
+        assert seen == {"previous_files_exist": False, "served_chunks": 0, "status": "indexing"}
+
+    async def test_indexing_does_not_block_other_requests(self, monkeypatch):
+        """Before, health took 12.4 s to answer during a django upload."""
+        import asyncio
+        import time
+
+        import httpx
+
+        import main
+
+        real_build_index = main.build_index
+
+        def slow_build_index(*args, **kwargs):
+            time.sleep(1.0)
+            return real_build_index(*args, **kwargs)
+
+        monkeypatch.setattr(main, "build_index", slow_build_index)
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            upload = asyncio.create_task(
+                client.post("/api/upload-repo", files={"file": ("p.zip", _zip_bytes(GOOD_ZIP), "application/zip")})
+            )
+            await asyncio.sleep(0.2)
+            started = time.perf_counter()
+            health = await client.get("/api/health")
+            health_seconds = time.perf_counter() - started
+            assert not upload.done()
+            assert (await upload).status_code == 200
+            await client.get("/api/reset")
+        assert health.status_code == 200
+        assert health_seconds < 0.5
+
+
 class TestReset:
     def test_reload_sample_repository(self, client):
         payload = client.get("/api/reset").json()
