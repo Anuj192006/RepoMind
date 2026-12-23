@@ -39,30 +39,79 @@ Idle, the server sits at 43–46 MiB. Chunk slimming is described in ADR 0002: t
 stored `embed_text` copy was removed, per-file `path_terms` are shared, and term
 strings are interned. It changed none of the 1,032 per-query eval outcomes.
 
-### Live amd64 reading: pending
+### The live instance (Render), as configured
 
-Every figure in this section is from arm64 Docker. The amd64 figures from the live
-Render instance are pending a reading from its memory graph.
+Read from the Render dashboard on 2026-12-24:
 
-The reference upload is flask 3.1.0 (787 KB zip, 1,638 chunks), sent to the live
-instance at 21:03:54 UTC on 2026-12-24. Live returned 1,638 chunks, the same count as
-locally, so tree-sitter was doing the chunking on amd64. On arm64 the same upload
-peaks at 55 MiB, against an idle 43–44 MiB.
+| Setting | Value |
+| --- | --- |
+| Plan | Free: 512 MB memory, 0.15 CPU, spins down when idle |
+| Runtime | Native Python 3.11.9 (from `.python-version`), not Docker |
+| Region | Singapore |
+| Root directory | `backend`. Commits that touch nothing under `backend/` do not deploy |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `python3 run_backend.py` (uvicorn, `WEB_CONCURRENCY=1`, port 10000) |
+| Health check path | `/api/health`, polled about every 5 s in the logs |
+| Auto-deploy | On commit to `main` |
 
-**Decision rule.** Compare Render's peak for the reference upload with 55 MiB. If the
-ratio implies the worst measured sequence (367–370 MiB on fastapi then django) is
-materially above 370 MiB on amd64, the `ast` default is reconsidered (ADR 0003;
-rollback is `REPOMIND_CHUNKER=legacy`). Comparing a normal upload directly against
-370 MiB would not test this, because 370 MiB is the worst case, not the normal one.
+**Builds.** The build logs for 09cd0d8 (47.2 s) and 2d530be (23.9 s) contain no
+"Building wheel" lines:
 
-**CPU, not memory, may be the first limit on Render.** The reference upload took
-6.3 s on Render against 0.3 s in local Docker, and a search 1.65 s against 0.08 s.
-The Render times include network transfer from the client, so the slowdown is an upper
-bound, not a measurement. If the slowdown held, a django-sized upload (about 10 s
-locally) would run past the frontend's 180 s upload timeout. The server enforces no
-timeout: `UPLOAD_TIMEOUT_SECONDS` in `main.py` is defined but never used. The
-synchronous upload blocks the event loop for every user while it runs. That has not been tested,
-deliberately: large uploads are not run against production.
+- numpy 2.4.6, tree_sitter 0.27.0 and the three grammars installed from manylinux x86_64
+  wheels;
+- the second build used pip's cache throughout.
+
+The only warnings were pip's upgrade notice and uvicorn's "will not reload".
+uvicorn's warning comes from `run_backend.py` passing `reload_dirs` with reload off.
+
+**Unpinned dependencies.** `requirements.txt` is unpinned, so each uncached build takes
+the newest releases. 09cd0d8 installed fastapi 0.168.4 and starlette 1.11.2.
+
+### Live amd64 memory: pending, and how it will be read
+
+**Render's free plan records no memory or CPU metrics.** The dashboard's Memory and CPU
+panels are empty placeholders behind an upgrade prompt. The only real graph is
+bandwidth, at one point per hour. A dashboard reading of the 21:03:54 UTC flask upload
+is therefore impossible, not merely invisible.
+
+`/api/health` therefore reports memory itself (`backend/runtime_stats.py`), from two
+sources:
+
+- **Process:** resident set and peak resident set (`VmRSS`, `VmHWM`), always available
+  on Linux.
+- **cgroup v2:** `memory.current`, `memory.peak` and `memory.max`, if the host exposes
+  them. These are the figures the Docker tests above measured, page cache included.
+
+arm64 reference values, the shipped default in a 512 MB container (two runs each, and
+the cgroup peak matches Docker's own counter to within 1 MiB):
+
+| Moment | Process RSS / peak RSS | cgroup current / peak |
+| --- | --- | --- |
+| Idle after startup | 62.7 / 62.7 MiB | 44.4–44.6 MiB |
+| After the flask reference upload (1,638 chunks) | 70.0–70.8 / 70.6–70.8 MiB | 54.3–55.3 / 54.8–55.3 MiB |
+
+Process RSS reads higher than the cgroup figure at idle because it counts shared library
+pages that the cgroup does not charge as anonymous memory. The first container started
+from a freshly built image also showed about 30 MiB more cgroup memory (90 MiB idle),
+from page cache charged while reading the Python files for the first time. Live
+readings taken just after a deploy may include the same reclaimable cache.
+
+**Decision rule.** Read live `/api/health` at idle, upload the flask reference zip,
+read it again, and compare with the table above. Use peak RSS if the cgroup files are
+hidden. If the amd64/arm64 ratio implies the worst measured sequence (367–370 MiB
+cgroup peak on fastapi then django) is materially above 370 MiB, the `ast` default is
+reconsidered (ADR 0003; rollback is `REPOMIND_CHUNKER=legacy`). Comparing a normal
+upload directly against 370 MiB would not test this, because 370 MiB is the worst case,
+not the normal one.
+
+**CPU, not memory, may be the first limit on Render.** The instance has 0.15 CPU. The
+reference upload took 6.3 s on Render against 0.3 s in local Docker, and a search
+1.65 s against 0.08 s. The Render times include network transfer, so the slowdown is an
+upper bound. If it held, a django-sized upload (about 10 s locally) would run past the
+frontend's 180 s upload timeout. That has not been tested, deliberately: large uploads
+are not run against production. The server enforces no timeout of its own
+(`UPLOAD_TIMEOUT_SECONDS` in `main.py` is never used), and the synchronous upload blocks
+the event loop for every user while it runs.
 
 ### What these numbers do and do not show
 
@@ -70,7 +119,7 @@ deliberately: large uploads are not run against production.
   through its native Python runtime, not this Dockerfile. Both are 64-bit CPython, so
   per-object sizes match, but allocator behaviour and native libraries differ. The
   claim is the margin, about 144 MiB under the limit on the worst sequence measured,
-  not the exact MiB. Render's dashboard memory graph is the check on the real target.
+  not the exact MiB. The live figures on `/api/health` are the check on the real target; the free plan has no memory graph.
 - **Page cache is included.** `memory.peak` includes page cache from writing and
   extracting the zip. The kernel can reclaim it, which is why a run can sit at
   512 MiB and survive. A single run near the limit is therefore not evidence either

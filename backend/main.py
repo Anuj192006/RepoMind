@@ -47,6 +47,7 @@ from chunking import grammar_status
 from embeddings import sentence_transformers_available
 from indexer import MAX_FILE_SIZE_BYTES, build_index, is_ignored_directory, should_index_file
 from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
+from runtime_stats import memory_snapshot
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
 from search_index import SearchIndex, get_config
 from text_utils import get_language
@@ -628,6 +629,7 @@ async def health():
         "status": "degraded" if degraded else "healthy",
         "warnings": warnings,
         "chunker": {"name": CHUNKER, "grammars": grammars},
+        "memory": memory_snapshot(),
         "indexed_chunks": len(ACTIVE_INDEX),
         "repo_path": str(active_repo_path()),
         "search_architecture": effective_config().describe(),
