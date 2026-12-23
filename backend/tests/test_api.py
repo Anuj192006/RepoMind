@@ -51,7 +51,9 @@ class TestGrammarStatus:
 
         monkeypatch.setattr(main, "CHUNKER", "ast")
         monkeypatch.setattr(main, "grammar_status", lambda: {"python": False, "javascript": True})
-        assert client.get("/api/health").json()["status"] == "degraded"
+        payload = client.get("/api/health").json()
+        assert payload["status"] == "degraded"
+        assert any("python" in w for w in payload["warnings"])
 
     def test_legacy_does_not_need_grammars(self, client, monkeypatch):
         import main
@@ -213,6 +215,68 @@ class TestSearch:
         for item in payload["results"]:
             assert not item["code"].lstrip().startswith("// path:")
             assert not item["code"].lstrip().startswith("# path:")
+
+
+class TestHybridWithoutSentenceTransformers:
+    """`auto` used to fall back to hashing vectors when sentence-transformers was
+    missing. Hybrid over hashing scores below bm25_only (hit@5 0.721 vs 0.756), so
+    the server serves bm25_only and says so on /api/health (ADR 0004)."""
+
+    @pytest.fixture
+    def hybrid_server(self, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "retrieval_config", main.get_config("hybrid", chunker="ast"))
+        monkeypatch.setattr(main, "vector_status", {"enabled": True, "provider": None, "error": None})
+        return main
+
+    def test_auto_without_sentence_transformers_serves_bm25_only(self, hybrid_server, monkeypatch):
+        main = hybrid_server
+        monkeypatch.setattr(main, "EMBEDDING_PROVIDER", "auto")
+        monkeypatch.setattr(main, "sentence_transformers_available", lambda: False)
+        index = main.SearchIndex()
+
+        main.prepare_vectors(index)
+
+        assert main.vector_status["enabled"] is False
+        assert "sentence-transformers" in main.vector_status["error"]
+        assert main.effective_config().name == "bm25_only"
+        assert index.vectors_ready is False  # nothing was embedded
+
+    def test_health_warns_and_reports_degraded(self, client, hybrid_server, monkeypatch):
+        main = hybrid_server
+        monkeypatch.setattr(main, "EMBEDDING_PROVIDER", "auto")
+        monkeypatch.setattr(main, "sentence_transformers_available", lambda: False)
+        main.prepare_vectors(main.SearchIndex())
+
+        payload = client.get("/api/health").json()
+        assert payload["status"] == "degraded"
+        assert payload["retrieval_config"] == "bm25_only"
+        assert any("hybrid" in w and "bm25_only" in w for w in payload["warnings"])
+
+    def test_explicit_hashing_is_still_an_opt_in(self, hybrid_server, monkeypatch):
+        main = hybrid_server
+        monkeypatch.setattr(main, "EMBEDDING_PROVIDER", "hashing")
+        monkeypatch.setattr(main, "sentence_transformers_available", lambda: False)
+        index = main.SearchIndex()
+        index.set_chunks([main.build_index(main.DEFAULT_FIXTURES_PATH).chunks[0]])
+
+        main.prepare_vectors(index)
+
+        assert main.vector_status["enabled"] is True
+        assert main.vector_status["provider"].startswith("hashing")
+        assert main.effective_config().name == "hybrid"
+
+    def test_reason_is_none_when_sentence_transformers_is_present(self, monkeypatch):
+        import main
+
+        monkeypatch.setattr(main, "sentence_transformers_available", lambda: True)
+        assert main.vectors_unavailable_reason("auto") is None
+        assert main.vectors_unavailable_reason("hashing") is None
+
+    def test_default_server_has_no_warnings(self, client):
+        payload = client.get("/api/health").json()
+        assert payload["warnings"] == []
 
 
 class TestShippedRetrievalDefaults:

@@ -44,6 +44,7 @@ from git_index import (
     resolve_sha,
 )
 from chunking import grammar_status
+from embeddings import sentence_transformers_available
 from indexer import MAX_FILE_SIZE_BYTES, build_index, is_ignored_directory, should_index_file
 from jobs import JOB_STATE_DIR_NAME, IndexJob, IndexJobQueue, make_job_id
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
@@ -215,6 +216,22 @@ def cleanup_temp_repo() -> None:
     active_temp_dir = None
 
 
+def vectors_unavailable_reason(provider_kind: str) -> Optional[str]:
+    """Why vector retrieval must not be served with this provider setting, or None.
+
+    `auto` used to fall back to the hashing provider when sentence-transformers was
+    missing. Hybrid over hashing vectors scores below bm25_only (hit@5 0.721 vs 0.756),
+    so serving it would be worse than turning vectors off. An explicit `hashing` is
+    still allowed: whoever sets it has chosen it (tests and the eval harness do).
+    """
+    if provider_kind == "auto" and not sentence_transformers_available():
+        return (
+            "sentence-transformers is not installed; the hashing fallback scores below "
+            "bm25_only, so vectors are off (pip install -r backend/requirements-embeddings.txt)"
+        )
+    return None
+
+
 def prepare_vectors(index: SearchIndex) -> None:
     """Embed the index up front so the first query is not the one that pays for it.
 
@@ -222,6 +239,11 @@ def prepare_vectors(index: SearchIndex) -> None:
     reason is surfaced on /api/health.
     """
     if not retrieval_config.use_vector:
+        return
+    reason = vectors_unavailable_reason(EMBEDDING_PROVIDER)
+    if reason is not None:
+        vector_status.update({"enabled": False, "provider": None, "error": reason})
+        print(f"Vector retrieval off, serving {effective_config().name}: {reason}")
         return
     try:
         from embeddings import CachedEmbedder
@@ -592,10 +614,19 @@ async def shutdown_event():
 @app.get("/health")
 async def health():
     grammars = grammar_status()
-    grammars_missing = CHUNKER == "ast" and not all(grammars.values())
-    degraded = index_state["status"] == "error" or grammars_missing
+    served = effective_config()
+    warnings: List[str] = []
+    if CHUNKER == "ast" and not all(grammars.values()):
+        missing = ", ".join(kind for kind, loaded in grammars.items() if not loaded)
+        warnings.append(f"ast chunker configured but grammars failed to load ({missing}); those files use legacy")
+    if served.name != retrieval_config.name:
+        warnings.append(
+            f"{retrieval_config.name} configured but serving {served.name}: {vector_status.get('error')}"
+        )
+    degraded = index_state["status"] == "error" or bool(warnings)
     return {
         "status": "degraded" if degraded else "healthy",
+        "warnings": warnings,
         "chunker": {"name": CHUNKER, "grammars": grammars},
         "indexed_chunks": len(ACTIVE_INDEX),
         "repo_path": str(active_repo_path()),

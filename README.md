@@ -29,7 +29,7 @@ Point RepoMind at a repository — upload a `.zip` or index a local git checkout
 | --- | --- | --- | --- | --- |
 | `bm25_only`, `ast` chunker | **Shipped default and live demo** (Render free tier, 512 MB) | 0.756 | 0.895 | 0.562 |
 | `bm25_only`, `legacy` chunker | Opt-in fallback, `REPOMIND_CHUNKER=legacy` | 0.523 | 0.593 | 0.416 |
-| `hybrid`, `ast` chunker, hashing vectors | Opt-in, without sentence-transformers installed | 0.721 | 0.802 | 0.528 |
+| `hybrid`, `ast` chunker, hashing vectors | Only with an explicit `REPOMIND_EMBEDDING_PROVIDER=hashing` | 0.721 | 0.802 | 0.528 |
 | `hybrid`, `ast` chunker, MiniLM vectors | Local only, never deployed | 0.860 | 0.872 | 0.649 |
 | `hybrid_rerank` | Needs a Groq API key | not measured | | |
 
@@ -43,7 +43,7 @@ python eval/run_eval.py --embedding-provider local                # row 4, needs
 
 **Why the live demo has no embeddings.** The defaults are the best measured configuration that fits a 512 MB instance, not the best overall. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory. The tree-sitter chunker fits: in a 512 MB container it peaks at 368 MiB on fastapi then django (40k chunks), see [DESIGN.md](docs/DESIGN.md#memory-on-the-512-mb-deployment-target). The decisions are [ADR 0001](docs/adr/0001-shipped-defaults-fit-512mb.md), [0002](docs/adr/0002-tree-sitter-chunker-behind-a-flag.md) and [0003](docs/adr/0003-ship-the-tree-sitter-chunker.md). For local work, opt in with `REPOMIND_RETRIEVAL_CONFIG=hybrid` and `REPOMIND_EMBEDDING_PROVIDER=local` in `.env`.
 
-**Hybrid without MiniLM is worse than turning vectors off** (0.721 vs 0.756 Hit@5). Without `sentence-transformers` installed, the app falls back to a hashing provider: a bag-of-tokens projection, not a semantic model. Fusing its ranking with BM25's makes BM25's worse. It is no longer the default, but opting in to `hybrid` without `sentence-transformers` still gets it; that is a known defect.
+**Hybrid without MiniLM is worse than turning vectors off** (0.721 vs 0.756 Hit@5). The hashing provider is a bag-of-tokens projection, not a semantic model, and fusing its ranking with BM25's makes BM25's worse. So if `hybrid` is configured and `sentence-transformers` is not installed, the server serves `bm25_only` and `/api/health` reports `degraded` with a warning saying why ([ADR 0004](docs/adr/0004-auto-never-serves-hashing-vectors.md)). The hashing provider is used only when set explicitly, as the tests and eval harness do.
 
 ### What moved the numbers
 
@@ -215,7 +215,7 @@ Ground truth lives in `eval/ground_truth.json`. Labels marked `"confidence": "lo
 | `GET /api/tree` | File tree of the indexed repo |
 | `GET /api/file-content?path=` | File contents (confined to the indexed root) |
 | `GET /api/reset` | Reload the sample fixtures |
-| `GET /api/health` | Index state, active retrieval config, vector status |
+| `GET /api/health` | Index state, served retrieval config, chunker grammars, vector status, and `warnings` when the served config differs from the configured one |
 | `POST /api/index-jobs` | `{repoPath?, targetSha?, baseSha?, mode?, force?}` → job id |
 | `GET /api/index-jobs/{id}` | Poll job status and progress |
 | `GET /api/index-jobs` | Recent jobs |
@@ -230,7 +230,7 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 | --- | --- | --- |
 | `REPOMIND_RETRIEVAL_CONFIG` | `bm25_only` | `bm25_only`, `vector_only`, `hybrid`, `hybrid_weighted`, `hybrid_rerank` |
 | `REPOMIND_CHUNKER` | `ast` | `ast` (tree-sitter) or `legacy` (regex); anything else fails at startup |
-| `REPOMIND_EMBEDDING_PROVIDER` | `auto` | `auto`, `local`, `hashing` |
+| `REPOMIND_EMBEDDING_PROVIDER` | `auto` | `auto` (MiniLM if installed, otherwise no vectors), `local`, `hashing` |
 | `REPOMIND_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Any sentence-transformers model |
 | `REPOMIND_EMBED_CACHE` | `.cache/embeddings` | Vector cache location |
 | `REPOMIND_STATE_DIR` | `.repomind_index` | Job records |
