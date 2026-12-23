@@ -1,10 +1,38 @@
-fastapi
-uvicorn
-python-multipart
-httpx
-python-dotenv
-numpy
-tree_sitter>=0.21
-tree_sitter_python>=0.21
-tree_sitter_javascript>=0.21
-tree_sitter_typescript>=0.21
+# Runtime dependencies, every package pinned, transitive ones included.
+#
+# These are the exact versions Render installed for 09cd0d8 on 2026-12-24, which is
+# what has been serving the live demo since. Unpinned, each uncached rebuild took the
+# newest releases, so a deploy could break on a dependency nobody chose.
+#
+# To upgrade: change versions here deliberately, run the test suite in a clean venv
+# (python -m venv x && x/bin/pip install -r backend/requirements.txt
+#  -r backend/requirements-dev.txt && x/bin/python -m pytest backend/tests),
+# then deploy.
+
+# Direct dependencies
+fastapi==0.168.4
+uvicorn==0.58.0
+python-multipart==0.0.37
+httpx==0.29.0
+python-dotenv==1.2.4
+numpy==2.4.6
+tree_sitter==0.27.0
+tree_sitter_python==0.25.0
+tree_sitter_javascript==0.25.0
+tree_sitter_typescript==0.23.2
+
+# Transitive dependencies, as resolved by pip on Render
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+h11==0.16.0
+httpcore==1.0.9
+idna==3.22
+opentelemetry-api==1.46.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+starlette==1.11.2
+typing-extensions==4.16.0
+typing-inspection==0.4.5
