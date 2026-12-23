@@ -15,6 +15,9 @@ if str(BACKEND_DIR) not in sys.path:
 # deterministic, needs no model download, and is enough to exercise the vector path.
 os.environ.setdefault("REPOMIND_EMBED_CACHE", str(BACKEND_DIR / ".pytest_cache" / "embeddings"))
 os.environ.setdefault("REPOMIND_EMBEDDING_PROVIDER", "hashing")
+# /api/index-jobs is off by default (it lets the caller pick the indexed root). The
+# job tests need it on; TestIndexJobsDisabled switches it off per test.
+os.environ.setdefault("REPOMIND_ENABLE_INDEX_JOBS", "1")
 
 
 @pytest.fixture

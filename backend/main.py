@@ -24,10 +24,10 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 import httpx
-from fastapi import FastAPI, HTTPException, UploadFile, File as FastAPIFile
+from fastapi import Depends, FastAPI, HTTPException, UploadFile, File as FastAPIFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -556,10 +556,12 @@ async def startup_event():
     if DEFAULT_FIXTURES_PATH.exists():
         index_repository(DEFAULT_FIXTURES_PATH, reason="startup")
 
-    # Any job still marked running belongs to a worker that died; re-queue it.
-    resumed = await index_queue.start()
-    if resumed:
-        print(f"Resumed {len(resumed)} interrupted index job(s): {', '.join(resumed)}")
+    # Any job still marked running belongs to a worker that died; re-queue it. A server
+    # with index jobs disabled must not run persisted jobs either.
+    if INDEX_JOBS_ENABLED:
+        resumed = await index_queue.start()
+        if resumed:
+            print(f"Resumed {len(resumed)} interrupted index job(s): {', '.join(resumed)}")
 
 
 @app.on_event("shutdown")
@@ -710,6 +712,22 @@ async def search(query: SearchQuery):
 # Async index jobs
 # ----------------------------------------------------------------------------------
 
+def index_jobs_enabled(env: Mapping[str, str] = os.environ) -> bool:
+    return env.get("REPOMIND_ENABLE_INDEX_JOBS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+# /api/index-jobs lets the caller choose which directory becomes the indexed root, and
+# file-content's containment check is relative to that root: pointed at the project
+# dir, `?path=.env` is an in-root read. Indexing a checkout by path is a local-dev
+# feature, so a public deployment leaves this off.
+INDEX_JOBS_ENABLED = index_jobs_enabled()
+
+
+def require_index_jobs_enabled() -> None:
+    if not INDEX_JOBS_ENABLED:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 INDEX_STATE_DIR = Path(os.getenv("REPOMIND_STATE_DIR", str(PROJECT_ROOT / JOB_STATE_DIR_NAME)))
 INDEX_BATCH_SIZE = int(os.getenv("REPOMIND_INDEX_BATCH", "25"))
 
@@ -846,8 +864,8 @@ def run_index_job(job: IndexJob, report) -> Dict[str, object]:
 index_queue = IndexJobQueue(run_index_job, state_dir=INDEX_STATE_DIR)
 
 
-@app.post("/api/index-jobs")
-@app.post("/index-jobs")
+@app.post("/api/index-jobs", dependencies=[Depends(require_index_jobs_enabled)])
+@app.post("/index-jobs", dependencies=[Depends(require_index_jobs_enabled)])
 async def create_index_job(request: IndexJobRequest):
     repo_path = resolve_index_target(request.repoPath)
 
@@ -938,14 +956,14 @@ async def create_index_job(request: IndexJobRequest):
     return {"job": job.as_dict(), "created": created}
 
 
-@app.get("/api/index-jobs")
-@app.get("/index-jobs")
+@app.get("/api/index-jobs", dependencies=[Depends(require_index_jobs_enabled)])
+@app.get("/index-jobs", dependencies=[Depends(require_index_jobs_enabled)])
 async def list_index_jobs(limit: int = 20):
     return {"jobs": [job.as_dict() for job in index_queue.list()[: max(1, min(limit, 100))]]}
 
 
-@app.get("/api/index-jobs/{job_id}")
-@app.get("/index-jobs/{job_id}")
+@app.get("/api/index-jobs/{job_id}", dependencies=[Depends(require_index_jobs_enabled)])
+@app.get("/index-jobs/{job_id}", dependencies=[Depends(require_index_jobs_enabled)])
 async def get_index_job(job_id: str):
     job = index_queue.get(job_id)
     if job is None:

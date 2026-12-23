@@ -207,6 +207,8 @@ Ground truth lives in `eval/ground_truth.json`. Labels marked `"confidence": "lo
 | `GET /api/index-jobs/{id}` | Poll job status and progress |
 | `GET /api/index-jobs` | Recent jobs |
 
+The three index-jobs routes return 404 unless `REPOMIND_ENABLE_INDEX_JOBS=1`. They let the caller choose which directory becomes the indexed root, which `file-content` then reads from, so they are for local use only.
+
 Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, chunker), so a retried `POST` returns the existing job rather than applying an update twice.
 
 ## Configuration
@@ -219,6 +221,7 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 | `REPOMIND_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Any sentence-transformers model |
 | `REPOMIND_EMBED_CACHE` | `.cache/embeddings` | Vector cache location |
 | `REPOMIND_STATE_DIR` | `.repomind_index` | Job records |
+| `REPOMIND_ENABLE_INDEX_JOBS` | off | Enables `/api/index-jobs` (local use only) |
 | `REPOMIND_ALLOWED_INDEX_ROOTS` | — | Extra directories `repoPath` may point at |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model used for reranking |
 | `CORS_ALLOW_ORIGINS` | `*` | Comma-separated origins |

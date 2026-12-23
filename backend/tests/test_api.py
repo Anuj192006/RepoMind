@@ -181,6 +181,60 @@ class TestSearch:
             assert not item["code"].lstrip().startswith("# path:")
 
 
+class TestIndexJobsDisabled:
+    """index-jobs lets the caller choose the indexed root, and file-content's
+    containment is relative to that root: pointing it at the project dir made
+    `?path=.env` an in-root read. It is a local-dev feature, so it is off unless
+    REPOMIND_ENABLE_INDEX_JOBS is set."""
+
+    @pytest.mark.parametrize("value", [None, "", "0", "false", "no", "off", "maybe"])
+    def test_flag_parses_to_off(self, value):
+        import main
+
+        env = {} if value is None else {"REPOMIND_ENABLE_INDEX_JOBS": value}
+        assert main.index_jobs_enabled(env) is False
+
+    @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
+    def test_flag_parses_to_on(self, value):
+        import main
+
+        assert main.index_jobs_enabled({"REPOMIND_ENABLE_INDEX_JOBS": value}) is True
+
+    @pytest.mark.parametrize(
+        "method, url, body",
+        [
+            ("post", "/api/index-jobs", {"repoPath": "/tmp", "mode": "full"}),
+            ("get", "/api/index-jobs", None),
+            ("get", "/api/index-jobs/deadbeef", None),
+            ("post", "/index-jobs", {"mode": "full"}),
+        ],
+    )
+    def test_every_route_is_404_when_disabled(self, client, monkeypatch, method, url, body):
+        import main
+
+        monkeypatch.setattr(main, "INDEX_JOBS_ENABLED", False)
+        kwargs = {"json": body} if body is not None else {}
+        response = getattr(client, method)(url, **kwargs)
+        assert response.status_code == 404
+
+    def test_disabled_server_does_not_resume_persisted_jobs(self, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        import main
+
+        calls = []
+
+        async def spy_start():
+            calls.append(True)
+            return []
+
+        monkeypatch.setattr(main, "INDEX_JOBS_ENABLED", False)
+        monkeypatch.setattr(main.index_queue, "start", spy_start)
+        with TestClient(main.app):
+            pass
+        assert calls == []
+
+
 class TestIndexJobs:
     def test_rejects_a_bad_mode(self, client):
         response = client.post("/api/index-jobs", json={"mode": "sideways"})
