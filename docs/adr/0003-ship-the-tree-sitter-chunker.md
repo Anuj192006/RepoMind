@@ -43,3 +43,10 @@ the Render instance available.
   that is a known gap, not a guarantee.
 - **The amd64 check happens after the deploy.** The memory figures are from arm64 Docker; Render is amd64 and runs the native Python runtime. After the deploy, `/api/health` must show all four grammars loaded, and Render's memory graph after an upload should be checked against the arm64 figures.
 - **Rollback is one environment variable.** Setting `REPOMIND_CHUNKER=legacy` restores the previous behaviour.
+
+## Update, 2026-12-24: amd64 measured
+
+The live figures, measured from `/api/health` (ADR 0005), give a projected worst case of
+380–394 MiB on fastapi then django, with a pessimistic bound of 443 MiB. The decision
+stands. The headroom to quote for amd64 is about 120 MiB, not 144 MiB. The method and
+figures are in DESIGN.md, under "Live amd64 memory, measured".
