@@ -15,28 +15,41 @@ Natural-language code search over any repository: ask "where is the session cook
 
 ## What it does
 
-Point RepoMind at a repository — upload a `.zip` or index a local git checkout — and search it in plain English. It chunks code at function and class boundaries with tree-sitter, retrieves with BM25 and embeddings in parallel, fuses the two rankings with Reciprocal Rank Fusion, and optionally reranks the top candidates with an LLM on Groq.
+Point RepoMind at a repository — upload a `.zip` or index a local git checkout — and search it in plain English. It chunks code at function and class boundaries with tree-sitter, ranks chunks with BM25, can fuse that with a ranking from local embeddings using Reciprocal Rank Fusion, and can rerank the top candidates with an LLM on Groq.
 
-**Retrieval quality is measured, not asserted.** `eval/` holds 86 labelled queries over three real repositories pinned to exact commit SHAs, and every claim below is reproducible with one command.
+**The live demo runs the simplest of these: BM25 with the original regex chunker.** The sections below say which configuration produced each number and where it runs.
+
+**Retrieval quality is measured, not asserted.** `eval/` holds 86 labelled queries over three real repositories pinned to exact commit SHAs, and every number below is reproducible with one command.
 
 ## Retrieval quality
 
-86 natural-language queries over flask 3.0.3, requests v2.32.3 and express 4.19.2. A result counts as a hit only when **both the file and the symbol** are right, so landing in the correct file with the wrong function earns nothing.
+86 natural-language queries over flask 3.0.3, requests v2.32.3 and express 4.19.2. Each query lists the files and symbols that answer it; 44 of the 86 accept more than one. A result counts as a hit only when **both its file and its symbol** are on that list, so landing in the correct file with the wrong function earns nothing. Hit@k is the fraction of queries with at least one hit in the top k results. The harness prints this column as `Recall@k`, but it measures whether any answer appears, not what fraction of the answers do.
 
-| Config | Queries | Recall@5 | Recall@10 | MRR | p50 (ms) | p95 (ms) |
-| --- | --- | --- | --- | --- | --- | --- |
-| `bm25_only` | 86 | 0.756 | 0.895 | 0.562 | 125.4 | 190.0 |
-| `vector_only` | 86 | 0.709 | 0.837 | 0.585 | 6.9 | 17.8 |
-| **`hybrid`** (default) | 86 | **0.860** | 0.872 | **0.649** | 140.3 | 210.5 |
-| `hybrid_rerank` | 86 | not measured — needs a Groq API key | | | | |
+| Configuration | Where it runs | Hit@5 | Hit@10 | MRR |
+| --- | --- | --- | --- | --- |
+| `bm25_only`, `legacy` chunker | **Live demo** (Render free tier, 512 MB) | 0.523 | 0.593 | 0.416 |
+| `bm25_only`, `ast` chunker | Local; does not yet fit in 512 MB on large repos | 0.756 | 0.895 | 0.562 |
+| `hybrid`, `ast` chunker, hashing vectors | Docker image default | 0.721 | 0.802 | 0.528 |
+| `hybrid`, `ast` chunker, MiniLM vectors | Local only, never deployed | 0.860 | 0.872 | 0.649 |
+| `hybrid_rerank` | Needs a Groq API key | not measured | | |
 
-Reproduce: `python eval/fetch_corpora.py && python eval/run_eval.py`
+Reproduce, after `python eval/fetch_corpora.py`:
+
+```bash
+python eval/run_eval.py --configs bm25_only --chunker legacy      # row 1
+python eval/run_eval.py --configs bm25_only hybrid --embedding-provider hashing   # rows 2-3
+python eval/run_eval.py --embedding-provider local                # row 4, needs requirements-embeddings.txt
+```
+
+**Why the live demo runs the weakest row.** In a 512 MB container the tree-sitter chunker is OOM-killed on a django-sized upload (40k chunks), which the legacy chunker survives at a 392 MiB peak. MiniLM needs torch, which with the model loaded peaked at 476 MB on its own (measured on macOS), before any index is in memory. Fixing the tree-sitter chunker's memory use is the next piece of work, because it is worth +23 points of Hit@5 on the live demo with no new dependency.
+
+**The Docker default is worse than turning vectors off** (0.721 vs 0.756 Hit@5). Without `sentence-transformers` installed, the app falls back to a hashing provider: a bag-of-tokens projection, not a semantic model. Fusing its ranking with BM25's makes BM25's worse. This is a known defect, not a design choice. Until it is fixed, set `REPOMIND_RETRIEVAL_CONFIG=bm25_only` on any deployment without `sentence-transformers`.
 
 ### What moved the numbers
 
-The ablation below isolates the two changes that mattered. `legacy` is the original regex + brace-matching chunker; `ast` is the tree-sitter chunker with context headers.
+The ablation below isolates the two changes that mattered. `legacy` is the original regex + brace-matching chunker; `ast` is the tree-sitter chunker with context headers. The `vector_only` and hybrid rows use MiniLM embeddings, run locally.
 
-| Config | Chunker | Recall@5 | Recall@10 | MRR |
+| Config | Chunker | Hit@5 | Hit@10 | MRR |
 | --- | --- | --- | --- | --- |
 | `bm25_only` | legacy | 0.523 | 0.593 | 0.416 |
 | `bm25_only` | **ast** | **0.756** | **0.895** | **0.562** |
@@ -47,15 +60,15 @@ The ablation below isolates the two changes that mattered. `legacy` is the origi
 | `hybrid` (RRF) | legacy | 0.628 | 0.709 | 0.453 |
 | `hybrid` (RRF) | **ast** | **0.860** | 0.872 | **0.649** |
 
-Reproduce: `python eval/run_eval.py --ablation`
+Reproduce: `python eval/run_eval.py --ablation --embedding-provider local`
 
-**AST chunking is worth ~+23 points of Recall@5** (0.523 → 0.756 on BM25 alone). The regex chunker only recognised declarations that start a line, so it never saw `exports.compileETag = function(){}`, `res.status = function status(){}` or `Route.prototype.dispatch = ...` — most of Express's public API was reachable only as a whole-file fallback chunk.
+**AST chunking is worth ~+23 points of Hit@5** (0.523 → 0.756 on BM25 alone). The regex chunker only recognised declarations that start a line, so it never saw `exports.compileETag = function(){}`, `res.status = function status(){}` or `Route.prototype.dispatch = ...` — most of Express's public API was reachable only as a whole-file fallback chunk.
 
-**RRF is worth ~+3 points of Recall@5 over weighted addition** (0.826 → 0.860) and a little MRR, at a small cost in Recall@10. The old scorer summed an unbounded BM25 score with a bounded cosine similarity, so whichever retriever happened to produce bigger numbers dominated. RRF fuses ranks, which is scale-free.
+**With MiniLM vectors, RRF is worth ~+3 points of Hit@5 over weighted addition** (0.826 → 0.860) and a little MRR, at a small cost in Hit@10. The old scorer summed an unbounded BM25 score with a bounded cosine similarity, so whichever retriever happened to produce bigger numbers dominated. RRF fuses ranks, which is scale-free.
 
 ### Index timings
 
-flask 3.0.3 (1624 chunks), one-file commit, model load excluded:
+flask 3.0.3 (1624 chunks), one-file commit, MiniLM embeddings on a local machine, model load excluded:
 
 | | Time | Detail |
 | --- | --- | --- |
@@ -226,7 +239,7 @@ Index jobs are idempotent: the job id is a hash of (repo, target SHA, base SHA, 
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model used for reranking |
 | `CORS_ALLOW_ORIGINS` | `*` | Comma-separated origins |
 
-If anything regresses in the field, `REPOMIND_RETRIEVAL_CONFIG=bm25_only REPOMIND_CHUNKER=legacy` restores the pre-hybrid behaviour exactly.
+`REPOMIND_RETRIEVAL_CONFIG=bm25_only REPOMIND_CHUNKER=legacy` selects lexical-only search with the original regex chunker. That is the live demo's configuration, because it is the one that fits in 512 MB.
 
 ## Docker
 
@@ -235,7 +248,7 @@ docker build -t repomind .
 docker run -p 8000:8000 repomind
 ```
 
-The image builds the frontend, installs the core backend requirements and serves both from port 8000. It does **not** include `sentence-transformers`, so it runs on the hashing provider; add `requirements-embeddings.txt` to the Dockerfile if you want local semantic embeddings in the container.
+The image builds the frontend, installs the core backend requirements and serves both from port 8000. It does **not** include `sentence-transformers`, so it runs on the hashing provider, and its default `hybrid` config scores below `bm25_only` (see Retrieval quality). Run it with `-e REPOMIND_RETRIEVAL_CONFIG=bm25_only` until that is fixed. Adding `requirements-embeddings.txt` to the image gives real embeddings, but torch will not fit in a 512 MB free-tier instance.
 
 ## Known limitations
 
