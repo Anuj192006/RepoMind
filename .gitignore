@@ -35,3 +35,8 @@ eval/corpora/
 eval/results/
 .cache/
 .repomind_index/
+
+# Secrets
+.env
+.env.*
+!.env.example
