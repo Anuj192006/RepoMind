@@ -28,8 +28,7 @@ sampled platform graph can.
 
 ## Consequences
 
-- The amd64 worst case could be projected from real live figures (DESIGN.md, "Live
-  amd64 memory, measured"). Before this, it was an assumption.
+- The amd64 worst case could be projected from real live figures (DESIGN.md, "On the live instance"). Before this, it was an assumption.
 - Anyone can read the instance's memory from outside, including a reviewer. That is
   low-sensitivity for a public demo. On a deployment where it mattered, this would move
   behind an operator-only endpoint.

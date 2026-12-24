@@ -1,161 +1,365 @@
 # RepoMind design
 
-Status: in progress. This file grows one section at a time as each piece of work
-lands. Sections not yet written are absent rather than stubbed. Decisions are recorded
-in [`docs/adr/`](adr/).
+How RepoMind works, what it was measured to do, and where it stops working. Decisions
+and their alternatives are in [`docs/adr/`](adr/). Every number here was measured on
+2026-12-24 unless it is marked as an estimate.
 
-## Memory on the 512 MB deployment target
+1. [Problem and scope](#1-problem-and-scope)
+2. [Requirements](#2-requirements)
+3. [Capacity](#3-capacity)
+4. [Architecture](#4-architecture)
+5. [Request lifecycles](#5-request-lifecycles)
+6. [Data model](#6-data-model)
+7. [Concurrency and tenancy](#7-concurrency-and-tenancy)
+8. [Failure modes](#8-failure-modes)
+9. [Retrieval quality and the limits of the eval](#9-retrieval-quality-and-the-limits-of-the-eval)
+10. [LLM reranking is opt-in](#10-llm-reranking-is-opt-in)
+11. [Memory on the 512 MB deployment target](#11-memory-on-the-512-mb-deployment-target)
+12. [Rejected alternatives](#12-rejected-alternatives)
+13. [Scaling to 10x and 100x](#13-scaling-to-10x-and-100x)
 
-RepoMind serves one in-memory index from a single Render free-tier instance with
-512 MB of RAM. Every chunk of the indexed repository is held in process memory, so the
-largest upload the instance survives is set by bytes per chunk. The shipped defaults
-are chosen to fit this target (ADR 0001).
+## 1. Problem and scope
 
-### Measured peaks
+Someone new to a codebase knows what they are looking for but not what it is called.
+`grep` needs the name. RepoMind takes "where is the session cookie signed" and returns the
+function, with its file and lines.
 
-Method: Docker with `--memory=512m --memory-swap=512m`, image built from the exact
-tree under test. Zips are uploaded through `POST /api/upload-repo`, one search follows,
-and the peak is read from cgroup v2 `memory.peak`. Where a configuration was close to
-the limit it was run three times. Corpora: fastapi 0.115.0 (about 6.4k chunks), django
-5.1 (about 41k), react v19.0.0.
+**In scope:** one repository at a time per visitor, uploaded as a zip; ranked functions,
+classes and files; a public demo at no cost.
 
-| Code | Chunker + config | Uploads | Peak | Outcome |
-| --- | --- | --- | --- | --- |
-| Previous production, 4a0e708 | n/a | django | 389 MiB | survived |
-| Previous production, 4a0e708 | n/a | fastapi, then django | 442 MiB | survived |
-| Before chunk slimming | `ast` + `hybrid` (hashing) | fastapi | 217 MiB | survived |
-| Before chunk slimming | `ast` + `hybrid` (hashing) | django | n/a | OOM-killed |
-| Before chunk slimming | `ast` + `bm25_only` | django | 468–475 MiB (3 runs) | survived 3 of 3; one earlier run OOM-killed |
-| Before chunk slimming | `ast` + `bm25_only` | fastapi, then django | 512, 512 MiB, OOM | OOM-killed 1 of 3 |
-| Before chunk slimming | `legacy` + `bm25_only` | django | 392, 413 MiB | survived |
-| Before chunk slimming | `legacy` + `bm25_only` | fastapi, then django | 443 MiB | survived |
-| **After chunk slimming** | `ast` + `bm25_only` | django | **328–329 MiB** (3 runs) | survived |
-| **After chunk slimming** | `ast` + `bm25_only` | fastapi, then django | **367–368 MiB** (3 runs) | survived |
-| **After chunk slimming** | `ast` + `bm25_only` | fastapi, then react | **277 MiB** | survived |
-| **After chunk slimming** | `legacy` + `bm25_only` | django | **326 MiB** | survived |
-| **After chunk slimming** | `legacy` + `bm25_only` | fastapi, then django | **348 MiB** | survived |
-| **One index at a time** (ADR 0006) | `ast` + `bm25_only` | fastapi, then django | **310.5, 320.8 MiB** | survived |
-| **One index at a time** (ADR 0006) | `ast` + `bm25_only` | django, then django | **313.5, 322.0 MiB** | survived |
-| **One index at a time** (ADR 0006) | `ast` + `bm25_only` | react, fastapi, then django | **311.1 MiB** | survived |
+**Out of scope:** answering questions in prose, searching across repositories, accounts,
+keeping uploads, and editing code.
 
-Idle, the server sits at 43–46 MiB. Chunk slimming is described in ADR 0002: the
-stored `embed_text` copy was removed, per-file `path_terms` are shared, and term
-strings are interned. It changed none of the 1,032 per-query eval outcomes.
+**The constraint that shapes the design** is that the project may never cost anything. The
+backend is one Render free instance: 512 MB of memory, 0.15 CPU, no disk that survives a
+restart, stopped when idle. No paid API or database, and no GPU.
 
-### The live instance (Render), as configured
+## 2. Requirements
 
-Read from the Render dashboard on 2026-12-24:
+| Requirement | Target | Measured |
+| --- | --- | --- |
+| The answer is in the first five results | Hit@5 ≥ 0.75 on the live configuration | 0.756 |
+| A first-time visitor can search without uploading | Yes | Flask 3.0.3 is loaded at startup |
+| Search feels instant once the server is awake | < 300 ms, network included | 211 ms median, 562 ms worst of 24, from India to Singapore |
+| Largest repository accepted | django 5.1: 41,284 chunks | Fits in 512 MB. Not tried on the live instance |
+| Memory stays under the limit whatever is uploaded | < 512 MB | 413 MiB peak RSS under hostile uploads |
+| Visitors cannot see each other's code | Always | Tested in CI and with two clients on the live server |
+| Other requests are served while a repository is indexed | Health check < 1 s | ≤ 0.10 s in Docker, ≤ 0.8 s live |
+| Cost | 0 | 0 |
+
+**Not met: the first visit after idle.** Render stops the instance, and starting it took
+63 s when measured. No code here can remove that.
+
+## 3. Capacity
+
+**Memory, which sets how much can be loaded.** A chunk takes 3.1 to 3.3 KiB of Python heap
+on flask, react and django.
+
+```
+idle server with the demo loaded                      72 MiB RSS (measured)
+budget for visitors          50,000 × 3.5 KiB   =    171 MiB (the most it can hold)
+freed memory Python keeps for reuse, and one build  ~ 30–170 MiB (measured peaks minus the above)
+                                                     --------
+peak RSS, budget kept full of real repositories      272 MiB (measured)
+peak RSS, archives built to waste memory             413 MiB (measured)
+limit                                                512 MiB
+```
+
+50,000 units is one django, or about 30 flasks. The cap of 20 repositories bites first for
+small ones. It is there for the disk, where each may hold up to 150 MiB of files.
+
+**CPU, which sets how fast.** Search scores every chunk, so time grows with repository size.
+
+| | flask, 1,624 chunks | django, 41,284 chunks |
+| --- | --- | --- |
+| Search, laptop, median | 2.3–2.9 ms | 45–51 ms |
+| Search, live, above the health-check round trip | 18–27 ms | not measured |
+| Index, laptop | 0.26–0.28 s | 8.4–8.8 s |
+| Index, 512 MB Docker | 0.4 s | 12 s |
+| Upload and index, live | 5.4–5.8 s | not measured |
+
+- **Searches per second.** At about 25 ms each, one instance can serve roughly 40 flask
+  searches a second (estimate). That is far more than a demo gets.
+- **Indexing is the bottleneck.** Flask takes the live server about 20 times longer than the
+  laptop, network included. At that ratio django would need about 170 s and hit the 150 s limit
+  (estimate). Uploads that size are deliberately not tried on production.
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+    B["Browser<br/>React, on Vercel"] -->|"HTTPS + X-RepoMind-Session"| MW
+
+    subgraph S["FastAPI, one process on Render"]
+        MW["Middleware<br/>request ID, CORS, 30 MiB body limit"] --> R["Routes"]
+        R --> RS["RepoService<br/>one build at a time"]
+        RS --> D["Demo repository<br/>flask 3.0.3, read-only"]
+        RS --> ST["RepoStore<br/>token → repository<br/>LRU, 50,000-unit budget"]
+        RS --> IX["Indexer<br/>unpack → tree-sitter → chunks"]
+        IX --> ST
+        R --> SE["SearchIndex<br/>BM25 + symbol, path, fuzzy"]
+        D --> SE
+        ST --> SE
+        SE -.->|"only if configured, local"| V["MiniLM vectors<br/>+ rank fusion"]
+        R -.->|"only with the visitor's key"| G["Groq"]
+    end
+```
+
+One service and no database. The pieces that would normally be separate are modules:
+
+| Module | Job |
+| --- | --- |
+| `main.py` | Builds the app and serves the frontend in Docker |
+| `routes.py`, `schemas.py` | HTTP: validation, status codes, response shapes |
+| `repo_service.py` | Loads the demo, runs builds, decides which retrieval is served |
+| `repos.py` | Who has which repository; the memory budget |
+| `uploads.py`, `safe_paths.py` | Upload limits, safe unpacking, path confinement |
+| `indexer.py`, `chunking.py`, `legacy_chunking.py`, `documents.py` | Files to chunks |
+| `search_index.py`, `fusion.py`, `embeddings.py` | Ranking |
+| `groq_client.py` | Optional reranking |
+| `request_log.py`, `runtime_stats.py`, `allocator.py` | Logs, memory readings, heap settings |
+| `index_jobs.py`, `jobs.py`, `git_index.py` | Incremental indexing of a local checkout; off by default |
+
+## 5. Request lifecycles
+
+**First visit.** The page loads from Vercel and calls `/health`, which wakes the backend.
+The workspace asks for `/repo` and `/tree` without a token and gets the demo.
+
+**Search.**
+
+1. The token picks the repository: none means the demo, an unknown one means 410.
+2. In a worker thread, every chunk gets a BM25 score plus bonuses for matching words in the
+   symbol name and path.
+3. A fuzzy comparison runs only on chunks that could still reach the top 25. Its largest
+   possible bonus is known from string lengths, so the rest can be skipped without changing
+   the result ([ADR 0007](adr/0007-bound-the-fuzzy-pass.md)). The median query compares
+   about 35 chunks instead of all of them.
+4. If the visitor supplied a Groq key, the model reorders the candidates. If that fails, the
+   results stay as they were and the response says why.
+
+**Upload.**
+
+1. Middleware refuses a body over 30 MiB before it is parsed.
+2. If another build is running, the answer is 409.
+3. The zip's directory is checked (entries, total size, paths) before anything is extracted.
+4. Files are chunked one at a time. After each, the repository's cost is updated and least
+   recently used repositories are unloaded if it needs the room.
+5. The finished repository is stored under a token, and the token is returned. If any step
+   fails, the files are deleted, the partial index is released, and the visitor's earlier
+   upload is kept unless its room was already needed.
+
+**Logs.** Each request writes one JSON line with its ID, status, duration and the time spent
+in each stage. The ID is also in the `X-Request-ID` response header. Queries, tokens and
+keys are never logged.
+
+## 6. Data model
+
+There is no database. Everything below lives in the process.
+
+| Object | Contents | Lifetime |
+| --- | --- | --- |
+| Chunk | Path, symbol, line range, text (≤ 32,000 characters), term counts, content hash | Its repository's |
+| `SearchIndex` | Chunks, document frequencies, average length, optional vectors | Its repository's |
+| `Repo` | Name, extracted files on disk, `SearchIndex`, budget charge | Until unloaded or restart |
+| `RepoStore` | Token → `Repo`, in order of last use | The process's |
+
+- **A chunk is a function or class**, cut by tree-sitter for Python, JavaScript and
+  TypeScript and by regular expressions for other languages. Files with neither become one
+  chunk. Each carries a header naming its file, class and signature.
+- **A chunk's ID** is its path, lines and symbol. Ties in ranking break on it, so results
+  are the same on every run.
+- **The content hash** covers header and text. It is the key for cached embeddings, so an
+  unchanged function in a changed file is not embedded again.
+
+## 7. Concurrency and tenancy
+
+- **One process, one event loop.** Searches and uploads run in worker threads, so slow work
+  does not block other requests. Python runs one of them at a time.
+- **One build at a time**, guarded by a lock that refuses instead of queueing. Two builds
+  would add their memory together and halve an already small CPU share.
+- **A repository is never modified once stored.** It is built aside, then added in one step.
+  A search holds a reference to the repository it started with, so unloading it midway is
+  safe.
+- **Tenancy is the token.** It is 256 random bits, issued by the server only. No route lists
+  tokens, and `/health` reports only counts.
+
+What this does not protect against: someone who has a visitor's token, and the operator. The
+page tells visitors that only their browser can search the upload. It is not a place for
+secrets.
+
+## 8. Failure modes
+
+| What happens | What the visitor sees | How it is contained |
+| --- | --- | --- |
+| Instance was idle and stopped | A wait of up to about a minute | Not avoidable on the free plan. The landing page starts the wake-up |
+| Restart or deploy | 410, then the demo with an explanation | Uploads are temporary by design |
+| Upload unloaded for someone else | The same | Least recently used goes first |
+| Zip too big, a zip bomb, or paths outside the root | 413 or 400 with the reason | Checked before extraction |
+| Repository over the memory budget | 413 | Stops at the file that crosses it and releases the partial index |
+| Indexing takes over 150 s | 504 | Checked between files, so one slow file can overrun it |
+| Two uploads at once | 409, "try again in a moment" | Build lock |
+| Groq is slow, refuses, or returns nonsense | Local results and a note | 45 s timeout; answers are matched to real candidates |
+| MiniLM configured but not installed | Lexical results; `/health` says `degraded` | [ADR 0004](adr/0004-auto-never-serves-hashing-vectors.md) |
+| Demo index fails to load | 503 until something is uploaded | Logged, and shown in `/health` |
+| Unexpected error | 500 with a request ID, no internals | Details go to the log |
+| Out of memory | All uploads lost, restart | The budget exists to prevent this |
+
+## 9. Retrieval quality and the limits of the eval
+
+86 questions about flask 3.0.3 (28), requests 2.32.3 (30) and express 4.19.2 (28), at pinned
+commits. A result counts only if both its file and its symbol are on the question's list of
+accepted answers.
+
+| Configuration | Hit@5 | Hit@10 | MRR |
+| --- | --- | --- | --- |
+| **BM25, tree-sitter chunks (live)** | **0.756** | **0.895** | **0.562** |
+| BM25, regex chunks | 0.523 | 0.593 | 0.416 |
+| BM25 + hashing vectors | 0.721 | 0.802 | 0.528 |
+| BM25 + MiniLM vectors (local only) | 0.860 | 0.872 | 0.649 |
+
+- **Chunking mattered most.** Cutting at real function boundaries gave +23 points of Hit@5,
+  because the regex chunker missed most of express's API.
+- **Better embeddings help the top of the list, not its reach.** MiniLM adds 10 points at 5
+  and loses 2 at 10. It needs torch, which used 476 MB by itself, so it cannot be deployed
+  here.
+
+How far to trust these numbers:
+
+- **It is small.** With 86 questions, one question is 1.2 points. Differences of two or
+  three points are not evidence.
+- **The questions were written for this project, with the code in view.** Real visitors
+  phrase things less helpfully.
+- **The answer lists are incomplete.** 44 of 86 questions accept several answers, but nobody
+  checked every result, so a correct result can be scored as a miss. A separately labelled
+  multi-answer subset was considered and **not done**.
+- **Hit@k asks whether any answer appears**, not how many do. The harness's column is called
+  `Recall@k` for historical reasons and means the same thing.
+- **There is no held-out set.** The chunker was developed against these repositories.
+- **Python and JavaScript only.** Nothing here measures Go, Rust, Java or C.
+
+## 10. LLM reranking is opt-in
+
+**Conclusion: reranking is off unless a visitor pastes their own Groq key, and it is not part
+of the demo.** Three reasons:
+
+1. **The free quota cannot serve a public page.** Groq's free tier allows 8,000 tokens a
+   minute for `openai/gpt-oss-20b`. The original prompt sent 25 candidates at up to 1,800
+   characters each, about 15,700 tokens on fastapi, so a free key would be refused every
+   time. The prompt is now capped at 16,000 characters, about 4,000 to 5,000 tokens. That
+   allows roughly one rerank a minute, for all visitors together if they shared a key.
+2. **Its benefit has not been measured.** The harness supports `hybrid_rerank`, but it has
+   not been run, so there is no number to justify it. Nor has the effect of the shorter
+   prompt been measured.
+3. **It sends the visitor's code to a third party.** That should be their choice.
+
+The key stays in the browser, is sent only with that visitor's searches, and is never stored
+or logged by the server. To change this conclusion: run the harness on a 20 to 25 question
+subset, which fits the free daily quota, and compare Hit@5 and MRR on the same questions.
+
+## 11. Memory on the 512 MB deployment target
+
+### Peaks in a 512 MB container
+
+`python benchmarks/memory_512mb.py` reproduces the current rows: Docker with 512 MB and no
+swap, repositories uploaded through the API. "Container" is cgroup `memory.peak`, which
+includes page cache that the kernel can reclaim. It can touch 512 without harm. RSS is what
+gets a process killed.
+
+| Version | Uploads | Container | RSS |
+| --- | --- | --- | --- |
+| Old production, 4a0e708 | fastapi, then django | 442 MiB | |
+| Tree-sitter chunks, before slimming | fastapi, then django | 512, 512 MiB, **killed** | |
+| After slimming ([ADR 0002](adr/0002-tree-sitter-chunker-behind-a-flag.md)) | fastapi, then django | 367–370 MiB | |
+| One index at a time ([ADR 0006](adr/0006-upload-and-indexing-limits.md)) | fastapi, then django | 310–321 MiB | |
+| **Now** ([ADR 0008](adr/0008-per-visitor-repositories.md)) | none | 58.8 MiB | 72.4 MiB |
+| **Now** | django | 254.7 MiB | 219.5 MiB |
+| **Now** | 11 uploads, budget kept full | 423.7 MiB | 271.6 MiB |
+| **Now** | hostile archives and real ones | 512.0 MiB | 412.8 MiB |
+| **Now** | refused uploads back to back, then more | 512.0 MiB | 396.5 MiB |
+
+The "now" rows hold several visitors' repositories. Earlier versions held one.
+
+What moved the numbers:
+
+- **Slimming:** stopped storing a second copy of every chunk's text, shared path terms
+  between chunks of a file, interned term strings.
+- **Dropping the old index before building the new one.** Under ADR 0008 the budget does the
+  same job.
+- **Capping a chunk's text.** 141 django functions sat on one minified line and each stored
+  the whole line.
+- **Releasing a refused upload's partial index.** It used to survive until garbage
+  collection, and three refusals in a row got the server killed.
+- **One heap instead of one per thread,** trimmed after a repository is dropped.
+
+### On the live instance
+
+Render's free plan has no memory graph, so `/api/health` reports the process's and the
+container's memory ([ADR 0005](adr/0005-the-app-measures-its-own-memory.md)).
+
+| | Container | RSS |
+| --- | --- | --- |
+| Live, demo loaded, after three flask uploads | 81.1 MiB, peak 82.8 | 82.0 MiB |
+| Docker on arm64, idle | 58.8 MiB peak | 72.4 MiB peak |
+
+An earlier comparison uploaded the same repository to both. The index grew by the same
+amount (ratio 1.04), and the live server had a fixed 10 MiB on top. Applying that to the
+worst case above gives about 430 to 440 MiB. That is an estimate from a small upload, not a
+measurement: large uploads are deliberately not tried on production.
+
+### Live configuration
 
 | Setting | Value |
 | --- | --- |
-| Plan | Free: 512 MB memory, 0.15 CPU, spins down when idle |
-| Runtime | Native Python 3.11.9 (from `.python-version`), not Docker |
-| Region | Singapore |
-| Root directory | `backend`. Commits that touch nothing under `backend/` do not deploy |
-| Build command | `pip install -r requirements.txt` |
-| Start command | `python3 run_backend.py` (uvicorn, `WEB_CONCURRENCY=1`, port 10000) |
-| Health check path | `/api/health`, polled about every 5 s in the logs |
-| Auto-deploy | On commit to `main` |
+| Plan | Free, Singapore: 512 MB, 0.15 CPU |
+| Runtime | Python 3.11.9, native (not the Dockerfile) |
+| Root directory | `backend`. Commits that do not touch it do not deploy |
+| Build, start | `pip install -r requirements.txt`, `python3 run_backend.py` |
+| Health check | `/api/health` |
 
-**Builds.** The build logs for 09cd0d8 (47.2 s) and 2d530be (23.9 s) contain no
-"Building wheel" lines:
+All settings that affect behaviour have their defaults in code, so nothing in a dashboard
+has to match the repository. Dependencies are pinned, transitive ones included.
 
-- numpy 2.4.6, tree_sitter 0.27.0 and the three grammars installed from manylinux x86_64
-  wheels;
-- the second build used pip's cache throughout.
+## 12. Rejected alternatives
 
-The only warnings were pip's upgrade notice and uvicorn's "will not reload".
-uvicorn's warning comes from `run_backend.py` passing `reload_dirs` with reload off.
+| Alternative | Why not |
+| --- | --- |
+| A vector database | 50,000 chunks fit in memory, and brute force over them takes milliseconds. It would add a service and solve nothing |
+| MiniLM on the live server | torch alone uses 476 MB |
+| Hashing vectors on the live server | Measured worse than no vectors: 0.721 against 0.756 |
+| Fuzzy matching on a fixed top N of BM25 | N is a guess that can drop a correct result. The bound gives the same speed with identical results |
+| An inverted index | Search takes 2.7 ms on flask and about 50 on django. Worth it at larger sizes, see below |
+| Queueing uploads | A visitor would wait behind strangers without knowing. A 409 is honest, and a queue needs a progress UI |
+| Refusing uploads when memory is full | The first visitors of the day would block everyone after them |
+| Accounts | Nothing is kept, so there is nothing to log in to |
+| SQLite for uploads | Render's free disk is wiped on restart, so it would persist nothing |
+| Indexing the demo at startup | 6.7 s at 0.15 CPU, against 0.29 s to load a prebuilt index |
+| Several worker processes | Each needs its own memory and would not know the others' tokens |
 
-**Unpinned dependencies.** `requirements.txt` is unpinned, so each uncached build takes
-the newest releases. 09cd0d8 installed fastapi 0.168.4 and starlette 1.11.2.
+## 13. Scaling to 10x and 100x
 
-### Decision: the app measures its own memory
+Everything in this section is an estimate. Take 1x as a handful of simultaneous visitors with
+repositories up to django's size.
 
-Render's free plan records no memory or CPU metrics. The dashboard's Memory and CPU
-panels are empty placeholders behind an upgrade prompt; the only real graph is
-bandwidth, at one point per hour. So `/api/health` reports memory itself
-(`backend/runtime_stats.py`, ADR 0005), from two sources:
+**10x: about 50 simultaneous visitors.** Search CPU is still fine. Two things break:
 
-- **Process:** resident set and peak resident set (`VmRSS`, `VmHWM`).
-- **cgroup v2:** `memory.current`, `memory.peak` and `memory.max`. Render exposes these.
-  They are the figures the Docker tests above measured, page cache included, so live and
-  local readings compare directly.
+- *Memory.* The budget holds one large repository, so visitors keep unloading each other.
+  First fix: a 2 GB instance and a larger budget, a settings change. Second: hold chunk
+  text on disk, since search needs only the terms.
+- *Builds.* One at a time at 0.15 CPU means frequent 409s. Move builds to a separate worker
+  process with a real queue and a progress endpoint. This is when "one service" stops being
+  the simple choice.
 
-This is a decision, not a stopgap. A platform graph samples on its own schedule and can
-miss a short peak. `memory.peak` cannot miss it, the readings work on any host, and the
-same numbers are visible from outside without dashboard access.
+**100x: hundreds of visitors, or repositories of a million chunks.** The in-process design
+is replaced:
 
-### Live amd64 memory, measured
+- *State leaves the process.* Built indexes go to object storage keyed by content hash, and
+  the token-to-index mapping to Postgres or Redis. Any instance can then serve any visitor,
+  and the same public repository is built once instead of per visitor.
+- *Search stops scanning.* A full scan of a million chunks would take over a second. An
+  inverted index reads only the chunks that contain a query term. tantivy or Postgres
+  full-text search would replace the hand-written BM25.
+- *Embeddings become affordable.* A small model on its own worker would bring the measured
+  +10 points of Hit@5. A vector index is worth adding only then.
 
-Method: live `/api/health` read five times over a minute at idle, starting about one
-minute after the 01042e3 deploy went live; then the flask reference zip uploaded at
-21:54:02 UTC on 2026-12-24, with health read three times over the next 30 s. The arm64
-figures are the same sequence in a 512 MB container, two runs. Live returned 1,638
-chunks, the same as locally.
-
-| Moment | Live amd64, cgroup | arm64, cgroup | Live amd64, RSS | arm64, RSS |
-| --- | --- | --- | --- | --- |
-| Idle | 54.4–54.9 MiB | 44.4–44.6 MiB | 65.0–65.3 MiB | 62.7 MiB |
-| After the flask upload | 65.4–65.9 (peak 65.9) | 54.3–55.3 (peak 54.8–55.3) | 73.1–73.3 | 70.0–70.8 |
-| Growth from the upload | +11.0 | +10.4 to +10.9 | +7.8 | +7.3 to +8.1 |
-
-The index grows by the same amount on both architectures (ratio 1.04 on cgroup
-figures). amd64 carries a fixed offset of about 10 MiB at idle. Part of that may be
-reclaimable file cache from the deploy: the first reading after a deploy can include
-it, as a fresh container did on arm64 (90 MiB, then 44 MiB). The idle figures held
-steady for a minute, so they are not a transient spike. Peak RSS read 65.3 and then
-65.0 MiB, which one process cannot do; a second instance was probably answering briefly
-during the deploy switchover.
-
-**Verdict on the 370 MiB worst case.** It does not hold exactly on amd64, but it holds
-within the decision rule.
-
-- **Projected worst case.** Taking fastapi then django (370 MiB on arm64, 326 MiB of it
-  growth over idle) and applying the measured offset and growth ratio gives 380–394 MiB.
-  That leaves 118–132 MiB under the 512 MiB limit, against 142 MiB on arm64.
-- **Pessimistic bound.** Scaling every arm64 figure by the whole-figure ratio
-  (65.9 / 55.05 = 1.20) gives 443 MiB, 69 MiB under the limit. That is level with the
-  442 MiB bar ADR 0001 set for shipping `ast`.
-- **Decision.** The `ast` default stays (ADR 0003). The headroom to quote for amd64 is
-  about 120 MiB, not 144 MiB.
-
-Two limits on this verdict:
-
-- It extrapolates from an 11 MiB delta at 1.6k chunks to about 330 MiB at 41k chunks.
-  The growth ratio is known to within a few percent, not exactly.
-- Running the django sequence on the live instance would settle it. That was not done,
-  deliberately: large uploads are not run against production.
-
-**Update, upload limits (ADR 0006).** Two changes since this verdict move it in the
-safe direction. The index is now dropped before a new one is built, which brought the
-fastapi-then-django peak from 367–370 MiB to 310–321 MiB on arm64. A 50,000-chunk cap
-makes the worst case a configured number: 364–381 MiB on arm64 and 387–404 MiB projected
-for amd64, by scaling django's growth linearly to the cap. That is still an
-extrapolation from django to the cap, but no longer to an unbounded upload.
-
-**CPU, not memory, may be the first limit on Render.** The instance has 0.15 CPU. The
-reference upload took 5.4–6.3 s on Render against 0.3 s in local Docker, and a search
-1.36–1.65 s against 0.08 s. The Render times include network transfer, so the slowdown is an
-upper bound. If it held, a django-sized upload (about 10 s locally) would run past the
-frontend's 180 s upload timeout. That has not been tested, deliberately: large uploads
-are not run against production. Since ADR 0006 the server stops at 150 s with a 504 and
-reloads the sample repository, and indexing runs in a worker thread: during a django
-upload in local Docker, `/api/health` answered in at most 0.10 s, down from 12.4 s.
-
-### What these numbers do and do not show
-
-- **arm64, not amd64.** All runs were on arm64 (Apple Silicon Docker). Render runs amd64
-  through its native Python runtime, not this Dockerfile. Both are 64-bit CPython, so
-  per-object sizes match, but allocator behaviour and native libraries differ. The
-  claim is the margin, about 144 MiB under the limit on the worst sequence measured,
-  not the exact MiB. The live figures on `/api/health` are the check on the real target; the free plan has no memory graph.
-- **Page cache is included.** `memory.peak` includes page cache from writing and
-  extracting the zip. The kernel can reclaim it, which is why a run can sit at
-  512 MiB and survive. A single run near the limit is therefore not evidence either
-  way; the borderline rows were repeated.
-- **django is the largest repo measured.** The ceiling for a larger repository is an
-  extrapolation from these points, not a measurement.
-- **Old and new index no longer overlap.** Until ADR 0006 the previous index stayed
-  alive until the new one was built. It is now dropped first, so the rows above that
-  ADR include a second index during a re-upload and the rows after it do not.
+**What carries over:** the chunker, the content hashes, the eval harness, and the API, where
+the token already hides which repository is meant and where it lives.

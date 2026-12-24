@@ -49,4 +49,4 @@ the Render instance available.
 The live figures, measured from `/api/health` (ADR 0005), give a projected worst case of
 380–394 MiB on fastapi then django, with a pessimistic bound of 443 MiB. The decision
 stands. The headroom to quote for amd64 is about 120 MiB, not 144 MiB. The method and
-figures are in DESIGN.md, under "Live amd64 memory, measured".
+figures are in DESIGN.md, under "On the live instance".
