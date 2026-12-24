@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+from itertools import pairwise
 
 import pytest
-
 from chunking import (
     MAX_CHUNK_LINES,
     build_context_header,
@@ -284,7 +284,7 @@ class TestOversizedSplitting:
     def test_parts_cover_the_whole_span_without_gaps_or_overlap(self):
         source = self._big_function(MAX_CHUNK_LINES * 3)
         parts = [s for s in extract_ast_spans("lib/huge.js", source) if s.symbol_name == "huge"]
-        for earlier, later in zip(parts, parts[1:]):
+        for earlier, later in pairwise(parts):
             assert later.start_line == earlier.end_line + 1
 
     def test_parts_have_distinct_ids(self):

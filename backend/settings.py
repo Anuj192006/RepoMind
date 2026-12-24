@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List, Literal
+from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
 from search_index import RetrievalConfig, get_config
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -63,10 +62,10 @@ class Settings(BaseSettings):
         return get_config(self.retrieval_config_name, chunker=self.chunker)
 
     @property
-    def cors_origins(self) -> List[str]:
+    def cors_origins(self) -> list[str]:
         return [origin.strip() for origin in self.cors_allow_origins.split(",") if origin.strip()] or ["*"]
 
     @property
-    def extra_index_roots(self) -> List[Path]:
+    def extra_index_roots(self) -> list[Path]:
         entries = self.allowed_index_roots.split(os.pathsep)
         return [Path(entry).expanduser().resolve() for entry in entries if entry.strip()]

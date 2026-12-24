@@ -11,10 +11,10 @@ import secrets
 import shutil
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from sys import getsizeof
-from typing import Dict, Iterable, Optional, Set
 
 from indexer import IndexTooLarge
 from search_index import SearchIndex
@@ -32,7 +32,7 @@ class Repo:
     root: Path
     index: SearchIndex
     charge: int = 0
-    temp_dir: Optional[Path] = None
+    temp_dir: Path | None = None
 
     def delete_files(self) -> None:
         if self.temp_dir is not None:
@@ -50,9 +50,9 @@ class ChunkMeter:
     def __init__(self) -> None:
         self.chunks = 0
         self.bytes = 0
-        self._terms: Set[str] = set()
+        self._terms: set[str] = set()
 
-    def add(self, chunks: Iterable[Dict]) -> int:
+    def add(self, chunks: Iterable[dict]) -> int:
         for chunk in chunks:
             self.chunks += 1
             self.bytes += getsizeof(chunk) + sum(
@@ -78,7 +78,7 @@ class RepoStore:
     def __init__(self, *, budget: int, max_repos: int) -> None:
         self.budget = budget
         self.max_repos = max_repos
-        self._repos: "OrderedDict[str, Repo]" = OrderedDict()
+        self._repos: OrderedDict[str, Repo] = OrderedDict()
         self._lock = threading.Lock()
 
     def __len__(self) -> int:
@@ -92,14 +92,14 @@ class RepoStore:
     def _used(self) -> int:
         return sum(repo.charge for repo in self._repos.values())
 
-    def get(self, token: str) -> Optional[Repo]:
+    def get(self, token: str) -> Repo | None:
         with self._lock:
             repo = self._repos.get(token)
             if repo is not None:
                 self._repos.move_to_end(token)
             return repo
 
-    def make_room(self, needed: int, *, owner: Optional[str] = None) -> int:
+    def make_room(self, needed: int, *, owner: str | None = None) -> int:
         """Unload repositories until ``needed`` more fits. Returns how many went.
 
         ``owner``'s own repository goes first: they are replacing it.
@@ -117,7 +117,7 @@ class RepoStore:
             repo.delete_files()
         return len(evicted)
 
-    def put(self, repo: Repo, *, token: Optional[str] = None) -> str:
+    def put(self, repo: Repo, *, token: str | None = None) -> str:
         """Store ``repo`` and return its token.
 
         A token is reused only if it currently names a repository. Any other value came

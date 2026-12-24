@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import List
 
 STOPWORDS = {
     "the",
@@ -101,12 +100,12 @@ def normalize_identifier(value: str) -> str:
     return value.strip().lower()
 
 
-def tokenize(value: str) -> List[str]:
+def tokenize(value: str) -> list[str]:
     normalized = normalize_identifier(value)
     return [token for token in re.findall(r"[a-z0-9]+", normalized) if token and token not in STOPWORDS]
 
 
-def unique_preserving_order(items: List[str]) -> List[str]:
+def unique_preserving_order(items: list[str]) -> list[str]:
     seen = set()
     unique_items = []
 
@@ -119,9 +118,9 @@ def unique_preserving_order(items: List[str]) -> List[str]:
     return unique_items
 
 
-def extract_identifiers(text: str, limit: int = 80) -> List[str]:
+def extract_identifiers(text: str, limit: int = 80) -> list[str]:
     identifiers = re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text)
-    expanded: List[str] = []
+    expanded: list[str] = []
 
     for identifier in identifiers:
         expanded.extend(tokenize(identifier))
@@ -130,13 +129,13 @@ def extract_identifiers(text: str, limit: int = 80) -> List[str]:
     return unique_preserving_order(filtered)[:limit]
 
 
-def body_terms(text: str, limit: int = 400) -> List[str]:
+def body_terms(text: str, limit: int = 400) -> list[str]:
     """Tokens from a chunk body *with* repetition preserved.
 
     ``extract_identifiers`` de-duplicates, which throws away the term frequencies BM25
     is built on. This keeps them, capped so a huge chunk cannot dominate the index.
     """
-    terms: List[str] = []
+    terms: list[str] = []
     for identifier in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text):
         for token in tokenize(identifier):
             if token in RESERVED_KEYWORDS:

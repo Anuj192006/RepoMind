@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from fusion import (
     DEFAULT_RRF_K,
     fuse_weighted,

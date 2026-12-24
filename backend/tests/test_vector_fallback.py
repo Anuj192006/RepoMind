@@ -5,7 +5,6 @@ bm25_only and says so on /api/health (ADR 0004)."""
 from __future__ import annotations
 
 import pytest
-
 import repo_service
 
 

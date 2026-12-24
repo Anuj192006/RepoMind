@@ -4,7 +4,6 @@ import sys
 from pathlib import Path
 
 import uvicorn
-
 from allocator import keep_heap_compact
 
 

@@ -24,8 +24,8 @@ import json
 import os
 import re
 import threading
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -39,7 +39,7 @@ HASHING_DIM = int(os.getenv("REPOMIND_HASHING_DIM", "512"))
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 
 
-def _split_identifier(token: str) -> List[str]:
+def _split_identifier(token: str) -> list[str]:
     """Split ``parseHeaderLinks`` / ``parse_header_links`` into word pieces."""
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", token)
     spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
@@ -47,8 +47,8 @@ def _split_identifier(token: str) -> List[str]:
     return [piece for piece in _TOKEN_PATTERN.findall(spaced.lower()) if piece]
 
 
-def embedding_tokens(text: str) -> List[str]:
-    tokens: List[str] = []
+def embedding_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
     for raw in re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\d+", text):
         pieces = _split_identifier(raw)
         tokens.extend(pieces)
@@ -87,7 +87,7 @@ class HashingEmbeddingProvider(EmbeddingProvider):
     def encode(self, texts: Sequence[str]) -> np.ndarray:
         matrix = np.zeros((len(texts), self.dim), dtype=np.float32)
         for row, text in enumerate(texts):
-            counts: Dict[int, float] = {}
+            counts: dict[int, float] = {}
             for token in embedding_tokens(text):
                 bucket = self._bucket(token)
                 counts[bucket] = counts.get(bucket, 0.0) + 1.0
@@ -170,14 +170,14 @@ class EmbeddingCache:
     dict lookup; writes are appended and flushed once per ``encode`` batch.
     """
 
-    def __init__(self, provider: EmbeddingProvider, cache_dir: Optional[Path] = None) -> None:
+    def __init__(self, provider: EmbeddingProvider, cache_dir: Path | None = None) -> None:
         self.provider = provider
         self.cache_dir = Path(cache_dir or DEFAULT_CACHE_DIR)
         safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", provider.name)
         self.vectors_path = self.cache_dir / f"{safe_name}.npz"
         self.keys_path = self.cache_dir / f"{safe_name}.keys.json"
-        self._keys: Dict[str, int] = {}
-        self._vectors: Optional[np.ndarray] = None
+        self._keys: dict[str, int] = {}
+        self._vectors: np.ndarray | None = None
         self._dirty = False
         self._lock = threading.Lock()
         self._load()
@@ -194,7 +194,7 @@ class EmbeddingCache:
                 self._vectors = None
 
     def _hash(self, text: str) -> str:
-        return hashlib.sha256(f"{self.provider.name}\x00{text}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"{self.provider.name}\x00{text}".encode()).hexdigest()
 
     def encode(self, texts: Sequence[str]) -> np.ndarray:
         if not texts:
@@ -202,10 +202,10 @@ class EmbeddingCache:
             return np.zeros((0, dim), dtype=np.float32)
 
         keys = [self._hash(text) for text in texts]
-        missing_order: List[str] = []
-        missing_texts: List[str] = []
+        missing_order: list[str] = []
+        missing_texts: list[str] = []
         seen = set()
-        for key, text in zip(keys, texts):
+        for key, text in zip(keys, texts, strict=True):
             if key in self._keys or key in seen:
                 continue
             seen.add(key)
@@ -246,7 +246,9 @@ class EmbeddingCache:
 class CachedEmbedder:
     """Provider + cache pairing used by the index and the eval harness."""
 
-    def __init__(self, kind: str = "auto", *, cache_dir: Optional[Path] = None, model_name: str = DEFAULT_LOCAL_MODEL) -> None:
+    def __init__(
+        self, kind: str = "auto", *, cache_dir: Path | None = None, model_name: str = DEFAULT_LOCAL_MODEL
+    ) -> None:
         self.provider = get_provider(kind, model_name=model_name)
         self.cache = EmbeddingCache(self.provider, cache_dir=cache_dir)
 

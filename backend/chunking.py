@@ -25,9 +25,9 @@ caller can fall back to the original regex extractors.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
 
 from text_utils import get_language
 
@@ -42,8 +42,8 @@ AST_SUFFIXES = PYTHON_SUFFIXES | JS_SUFFIXES | TS_SUFFIXES
 
 ROUTE_METHODS = ("get", "post", "put", "patch", "delete", "options", "head", "all", "use")
 
-_PARSER_CACHE: Dict[str, object] = {}
-_LOAD_FAILED: Dict[str, str] = {}
+_PARSER_CACHE: dict[str, object] = {}
+_LOAD_FAILED: dict[str, str] = {}
 
 
 def _comment_prefix(language: str) -> str:
@@ -54,15 +54,15 @@ def _comment_prefix(language: str) -> str:
 class ChunkSpan:
     """One indexable unit of code, before it is turned into an index document."""
 
-    symbol_name: Optional[str]
+    symbol_name: str | None
     symbol_kind: str
     start_line: int
     end_line: int
     signature: str = ""
-    enclosing: Tuple[str, ...] = ()
+    enclosing: tuple[str, ...] = ()
     part_index: int = 1
     part_total: int = 1
-    imports: Tuple[str, ...] = field(default=())
+    imports: tuple[str, ...] = field(default=())
 
     @property
     def is_split(self) -> bool:
@@ -108,7 +108,7 @@ def _grammar(kind: str):
     return parser
 
 
-def grammar_kind_for(relative_path: str) -> Optional[str]:
+def grammar_kind_for(relative_path: str) -> str | None:
     suffix = Path(relative_path).suffix.lower()
     if suffix in PYTHON_SUFFIXES:
         return "python"
@@ -126,7 +126,7 @@ def grammar_kind_for(relative_path: str) -> Optional[str]:
 GRAMMAR_KINDS = ("python", "javascript", "typescript", "tsx")
 
 
-def grammar_status() -> Dict[str, bool]:
+def grammar_status() -> dict[str, bool]:
     """Which grammars load on this host. A failed one makes ast fall back to legacy
     for that language without any error, so /api/health reports this."""
     return {kind: _grammar(kind) is not None for kind in GRAMMAR_KINDS}
@@ -168,13 +168,13 @@ PY_IMPORT_TYPES = {"import_statement", "import_from_statement", "future_import_s
 JS_IMPORT_TYPES = {"import_statement"}
 
 
-def _collect_imports(root, source: bytes, kind: str) -> List[Tuple[str, Tuple[str, ...]]]:
+def _collect_imports(root, source: bytes, kind: str) -> list[tuple[str, tuple[str, ...]]]:
     """Return ``(import_line, bound_names)`` for every top-level import.
 
     Includes CommonJS ``const x = require('y')`` because Express and most Node code
     predates ESM.
     """
-    results: List[Tuple[str, Tuple[str, ...]]] = []
+    results: list[tuple[str, tuple[str, ...]]] = []
 
     for child in root.named_children:
         text = _node_text(child, source).strip()
@@ -205,15 +205,15 @@ def _collect_imports(root, source: bytes, kind: str) -> List[Tuple[str, Tuple[st
     return results
 
 
-def _relevant_imports(body: str, imports: Sequence[Tuple[str, Tuple[str, ...]]]) -> Tuple[str, ...]:
+def _relevant_imports(body: str, imports: Sequence[tuple[str, tuple[str, ...]]]) -> tuple[str, ...]:
     """Imports whose bound names actually appear in this chunk's body."""
     body_names = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", body))
-    selected: List[str] = []
+    selected: list[str] = []
     for _line, names in imports:
         hit = [name for name in names if name in body_names]
         if hit:
             selected.extend(hit)
-    deduped: List[str] = []
+    deduped: list[str] = []
     for name in selected:
         if name not in deduped:
             deduped.append(name)
@@ -226,7 +226,7 @@ def _relevant_imports(body: str, imports: Sequence[Tuple[str, Tuple[str, ...]]])
 
 
 def classify_symbol(
-    symbol_name: Optional[str],
+    symbol_name: str | None,
     relative_path: str,
     body: str,
     base_kind: str,
@@ -294,14 +294,14 @@ def _unwrap(node):
     return node
 
 
-def _name_of(node, source: bytes) -> Optional[str]:
+def _name_of(node, source: bytes) -> str | None:
     field_name = node.child_by_field_name("name")
     if field_name is not None:
         return _node_text(field_name, source)
     return None
 
 
-def _declarator_function(node, source: bytes) -> Optional[Tuple[str, object]]:
+def _declarator_function(node, source: bytes) -> tuple[str, object] | None:
     """``const foo = () => {}`` / ``const foo = function(){}`` → (name, function node)."""
     for declarator in node.named_children:
         if declarator.type != "variable_declarator":
@@ -315,7 +315,7 @@ def _declarator_function(node, source: bytes) -> Optional[Tuple[str, object]]:
     return None
 
 
-def _assignment_function(node, source: bytes) -> Optional[Tuple[str, object]]:
+def _assignment_function(node, source: bytes) -> tuple[str, object] | None:
     """``res.status = function status(){}`` / ``exports.etag = function(){}``."""
     if node.type != "expression_statement":
         return None
@@ -331,7 +331,7 @@ def _assignment_function(node, source: bytes) -> Optional[Tuple[str, object]]:
     return None
 
 
-def _route_call(node, source: bytes) -> Optional[Tuple[str, object]]:
+def _route_call(node, source: bytes) -> tuple[str, object] | None:
     """``app.get('/users/:id', handler)`` → ("GET /users/:id", call node)."""
     if node.type != "expression_statement":
         return None
@@ -382,18 +382,18 @@ def _python_base_kind(node, parents: Sequence[str], source: bytes) -> str:
     return base
 
 
-def _collect_spans(root, source: bytes, lines: Sequence[str], relative_path: str, kind: str) -> List[ChunkSpan]:
+def _collect_spans(root, source: bytes, lines: Sequence[str], relative_path: str, kind: str) -> list[ChunkSpan]:
     language = get_language(relative_path)
     imports = _collect_imports(root, source, kind)
-    spans: List[ChunkSpan] = []
+    spans: list[ChunkSpan] = []
 
     def emit(
         node,
-        symbol_name: Optional[str],
+        symbol_name: str | None,
         base_kind: str,
-        enclosing: Tuple[str, ...],
+        enclosing: tuple[str, ...],
         *,
-        end_override: Optional[int] = None,
+        end_override: int | None = None,
     ) -> None:
         start_line = node.start_point[0] + 1
         end_line = (end_override if end_override is not None else node.end_point[0] + 1)
@@ -414,7 +414,7 @@ def _collect_spans(root, source: bytes, lines: Sequence[str], relative_path: str
             )
         )
 
-    def visit(node, enclosing: Tuple[str, ...]) -> None:
+    def visit(node, enclosing: tuple[str, ...]) -> None:
         target = _unwrap(node)
 
         # --- classes -------------------------------------------------------------
@@ -462,7 +462,8 @@ def _collect_spans(root, source: bytes, lines: Sequence[str], relative_path: str
         if target.type in PY_FUNC_TYPES:
             name = _name_of(target, source)
             base_kind = _python_base_kind(target, enclosing, source)
-            node_for_span = target.parent if (target.parent is not None and target.parent.type == "decorated_definition") else target
+            decorated = target.parent is not None and target.parent.type == "decorated_definition"
+            node_for_span = target.parent if decorated else target
             emit(node_for_span, name, base_kind, enclosing)
             for child in target.named_children:
                 if child.type == "block":
@@ -471,7 +472,13 @@ def _collect_spans(root, source: bytes, lines: Sequence[str], relative_path: str
                             visit(inner, enclosing + ((name or "anonymous"),))
             return
 
-        if target.type in {"function_declaration", "generator_function_declaration", "method_definition", "function_signature", "abstract_method_signature"}:
+        if target.type in {
+            "function_declaration",
+            "generator_function_declaration",
+            "method_definition",
+            "function_signature",
+            "abstract_method_signature",
+        }:
             emit(target, _name_of(target, source), "method" if enclosing else "function", enclosing)
             return
 
@@ -510,7 +517,7 @@ def _collect_spans(root, source: bytes, lines: Sequence[str], relative_path: str
 # --------------------------------------------------------------------------------------
 
 
-def split_oversized(span: ChunkSpan, lines: Sequence[str]) -> List[ChunkSpan]:
+def split_oversized(span: ChunkSpan, lines: Sequence[str]) -> list[ChunkSpan]:
     """Split a span that exceeds the size budget, repeating context on every part."""
     total_lines = span.end_line - span.start_line + 1
     body = "\n".join(lines[span.start_line - 1 : span.end_line])
@@ -523,7 +530,7 @@ def split_oversized(span: ChunkSpan, lines: Sequence[str]) -> List[ChunkSpan]:
     part_total = max(1, parts_by_lines, parts_by_chars)
     step = max(1, (total_lines + part_total - 1) // part_total)
 
-    pieces: List[ChunkSpan] = []
+    pieces: list[ChunkSpan] = []
     index = 1
     cursor = span.start_line
     while cursor <= span.end_line:
@@ -555,7 +562,7 @@ def split_oversized(span: ChunkSpan, lines: Sequence[str]) -> List[ChunkSpan]:
 # --------------------------------------------------------------------------------------
 
 
-def build_context_header(relative_path: str, span: ChunkSpan, *, language: Optional[str] = None) -> str:
+def build_context_header(relative_path: str, span: ChunkSpan, *, language: str | None = None) -> str:
     """The structural preamble prepended to a chunk's embedded/indexed text."""
     language = language or get_language(relative_path)
     prefix = _comment_prefix(language)
@@ -575,7 +582,7 @@ def build_context_header(relative_path: str, span: ChunkSpan, *, language: Optio
     return "\n".join(lines)
 
 
-def extract_ast_spans(relative_path: str, content: str) -> Optional[List[ChunkSpan]]:
+def extract_ast_spans(relative_path: str, content: str) -> list[ChunkSpan] | None:
     """Chunk spans for a Python/JS/TS file, or ``None`` if unsupported/unparseable.
 
     ``None`` means "caller should fall back"; an empty list means "parsed fine, found
@@ -612,13 +619,13 @@ def extract_ast_spans(relative_path: str, content: str) -> Optional[List[ChunkSp
     except Exception:
         return None
 
-    expanded: List[ChunkSpan] = []
+    expanded: list[ChunkSpan] = []
     for span in spans:
         expanded.extend(split_oversized(span, lines))
 
     # Deduplicate identical spans (a shape can match two forms) deterministically.
     seen = set()
-    unique: List[ChunkSpan] = []
+    unique: list[ChunkSpan] = []
     for span in expanded:
         key = (span.start_line, span.end_line, span.symbol_name, span.symbol_kind, span.part_index)
         if key in seen:

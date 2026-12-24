@@ -16,10 +16,10 @@ import logging
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
-from typing import Dict, Iterator, Optional
+from datetime import UTC, datetime
 
 from fastapi.responses import JSONResponse
 
@@ -29,10 +29,10 @@ QUIET_PATHS = {"/api/health", "/health"}
 
 logger = logging.getLogger("repomind")
 
-_request_id: ContextVar[Optional[str]] = ContextVar("request_id", default=None)
+_request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 # A dict, not a number, so that a worker thread (which gets a copy of the context) still
 # writes to the same object as the request it serves.
-_stages: ContextVar[Optional[Dict[str, float]]] = ContextVar("stages", default=None)
+_stages: ContextVar[dict[str, float] | None] = ContextVar("stages", default=None)
 
 
 @contextmanager
@@ -51,7 +51,7 @@ def stage(name: str) -> Iterator[None]:
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line = {
-            "ts": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds"),
+            "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname.lower(),
             "event": record.getMessage(),
         }
@@ -115,7 +115,7 @@ class RequestLog:
             return
 
         request_id = uuid.uuid4().hex[:16]
-        stages: Dict[str, float] = {}
+        stages: dict[str, float] = {}
         id_token, stages_token = _request_id.set(request_id), _stages.set(stages)
         status = 500
         started = time.perf_counter()

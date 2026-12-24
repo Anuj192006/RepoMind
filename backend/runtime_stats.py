@@ -13,27 +13,26 @@ instance's memory. Two sources, both Linux-only (missing values are None):
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional
 
 PROC_STATUS = Path("/proc/self/status")
 CGROUP_DIR = Path("/sys/fs/cgroup")
 _MIB = 1024 * 1024
 
 
-def _read(path: Path) -> Optional[str]:
+def _read(path: Path) -> str | None:
     try:
         return path.read_text(encoding="ascii").strip()
     except (OSError, UnicodeDecodeError):
         return None
 
 
-def _bytes_to_mib(raw: Optional[str]) -> Optional[float]:
+def _bytes_to_mib(raw: str | None) -> float | None:
     if raw is None or not raw.isdigit():
         return None  # absent, or "max" for an unlimited cgroup
     return round(int(raw) / _MIB, 1)
 
 
-def _proc_kib_to_mib(status: Optional[str], field: str) -> Optional[float]:
+def _proc_kib_to_mib(status: str | None, field: str) -> float | None:
     for line in (status or "").splitlines():
         if line.startswith(f"{field}:"):
             parts = line.split()
@@ -45,7 +44,7 @@ def _proc_kib_to_mib(status: Optional[str], field: str) -> Optional[float]:
 
 def memory_snapshot(
     *, proc_status: Path = PROC_STATUS, cgroup_dir: Path = CGROUP_DIR
-) -> Dict[str, Optional[float]]:
+) -> dict[str, float | None]:
     status = _read(proc_status)
     return {
         "rss_mib": _proc_kib_to_mib(status, "VmRSS"),

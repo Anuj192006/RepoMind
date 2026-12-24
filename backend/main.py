@@ -14,21 +14,20 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Optional
 
+import index_jobs
+import routes
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-
-import index_jobs
-import routes
-from request_log import REQUEST_ID_HEADER, CleanErrors, RequestLog, configure_logging
 from repo_service import RepoService
+from request_log import REQUEST_ID_HEADER, CleanErrors, RequestLog, configure_logging
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
 from settings import PROJECT_ROOT, Settings
 from uploads import UploadBodyLimit, UploadLimits
@@ -38,7 +37,7 @@ FRONTEND_DIST_DIR = PROJECT_ROOT / "dist"
 API_PREFIXES = ("/api", "")
 
 
-def create_app(settings: Optional[Settings] = None, *, upload_limits: Optional[UploadLimits] = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, upload_limits: UploadLimits | None = None) -> FastAPI:
     settings = settings or Settings()
     service = RepoService(settings, upload_limits=upload_limits)
 

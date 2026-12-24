@@ -7,7 +7,6 @@ import json
 import logging
 
 import pytest
-
 import repo_service
 from conftest import upload
 from request_log import JsonFormatter, logger

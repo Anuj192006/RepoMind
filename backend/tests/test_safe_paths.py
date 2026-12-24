@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 
 import pytest
-
 from safe_paths import PathEscapesRoot, is_regular_file, resolve_inside
 
 

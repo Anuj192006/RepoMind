@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
 from indexer import build_index
 from search_index import SearchIndex, build_query_terms, get_config
 

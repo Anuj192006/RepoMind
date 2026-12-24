@@ -21,9 +21,9 @@ Metrics reported:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from statistics import mean
-from typing import Dict, Iterable, List, Optional, Sequence
 
 MRR_CUTOFF = 10
 
@@ -32,7 +32,7 @@ def _normalize_path(path: str) -> str:
     return path.replace("\\", "/").lstrip("./")
 
 
-def _symbol_variants(symbol: Optional[str]) -> set[str]:
+def _symbol_variants(symbol: str | None) -> set[str]:
     if not symbol:
         return set()
     cleaned = symbol.strip()
@@ -44,7 +44,7 @@ def _symbol_variants(symbol: Optional[str]) -> set[str]:
     return {variant for variant in variants if variant}
 
 
-def is_relevant(result: Dict, query: Dict) -> bool:
+def is_relevant(result: dict, query: dict) -> bool:
     labelled_files = {_normalize_path(path) for path in query.get("files", [])}
     result_path = _normalize_path(str(result.get("path", "")))
     if result_path not in labelled_files:
@@ -61,7 +61,7 @@ def is_relevant(result: Dict, query: Dict) -> bool:
     return bool(_symbol_variants(result.get("symbol_name")) & wanted)
 
 
-def first_relevant_rank(results: Sequence[Dict], query: Dict) -> Optional[int]:
+def first_relevant_rank(results: Sequence[dict], query: dict) -> int | None:
     for position, result in enumerate(results, start=1):
         if is_relevant(result, query):
             return position
@@ -74,10 +74,10 @@ class QueryOutcome:
     repo: str
     query: str
     confidence: str
-    rank: Optional[int]
+    rank: int | None
     latency_ms: float
-    top_path: Optional[str] = None
-    top_symbol: Optional[str] = None
+    top_path: str | None = None
+    top_symbol: str | None = None
     candidates: int = 0
 
     def hit_at(self, k: int) -> bool:
@@ -94,9 +94,9 @@ class MetricSummary:
     p50_latency_ms: float
     p95_latency_ms: float
     mean_latency_ms: float
-    per_repo: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    per_repo: dict[str, dict[str, float]] = field(default_factory=dict)
 
-    def as_dict(self) -> Dict:
+    def as_dict(self) -> dict:
         return {
             "config": self.config,
             "queries": self.queries,
@@ -138,7 +138,7 @@ def summarize(config_name: str, outcomes: Sequence[QueryOutcome]) -> MetricSumma
             for outcome in subset
         )
 
-    per_repo: Dict[str, Dict[str, float]] = {}
+    per_repo: dict[str, dict[str, float]] = {}
     for repo in sorted({outcome.repo for outcome in outcomes}):
         subset = [outcome for outcome in outcomes if outcome.repo == repo]
         per_repo[repo] = {
@@ -177,7 +177,7 @@ def markdown_table(summaries: Iterable[MetricSummary]) -> str:
 
 def per_repo_markdown_table(summaries: Iterable[MetricSummary]) -> str:
     header = "| Config | Repo | Queries | Recall@5 | Recall@10 | MRR |\n| --- | --- | --- | --- | --- | --- |"
-    rows: List[str] = []
+    rows: list[str] = []
     for summary in summaries:
         for repo, values in summary.per_repo.items():
             rows.append(

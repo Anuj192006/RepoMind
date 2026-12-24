@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import SAMPLE_REPO
 from demo_repo import load_demo_index
 from documents import MAX_CHUNK_CHARS

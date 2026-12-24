@@ -20,9 +20,9 @@ means renames cost the same as modifications.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from indexer import chunk_file, is_binary_or_generated, read_source, should_index_relative
 from search_index import SearchIndex
@@ -68,20 +68,20 @@ class ChangeSet:
 
     old_sha: str
     new_sha: str
-    added: List[str] = field(default_factory=list)
-    modified: List[str] = field(default_factory=list)
-    deleted: List[str] = field(default_factory=list)
-    renamed: List[Tuple[str, str]] = field(default_factory=list)
-    skipped: List[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+    modified: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    renamed: list[tuple[str, str]] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
     @property
-    def paths_to_chunk(self) -> List[str]:
+    def paths_to_chunk(self) -> list[str]:
         """Every path whose chunks must be rebuilt."""
         paths = list(self.added) + list(self.modified) + [new for _old, new in self.renamed]
         return sorted(set(paths))
 
     @property
-    def paths_to_drop(self) -> List[str]:
+    def paths_to_drop(self) -> list[str]:
         """Every path whose existing chunks must be discarded."""
         paths = list(self.deleted) + [old for old, _new in self.renamed] + list(self.modified)
         return sorted(set(paths))
@@ -90,7 +90,7 @@ class ChangeSet:
     def is_empty(self) -> bool:
         return not (self.added or self.modified or self.deleted or self.renamed)
 
-    def summary(self) -> Dict[str, int]:
+    def summary(self) -> dict[str, int]:
         return {
             "added": len(self.added),
             "modified": len(self.modified),
@@ -170,11 +170,11 @@ class IncrementalIndexer:
         self.chunker = chunker
 
     # ------------------------------------------------------------------ helpers
-    def chunk_ids_for_paths(self, paths: Iterable[str]) -> List[str]:
+    def chunk_ids_for_paths(self, paths: Iterable[str]) -> list[str]:
         wanted = {path.replace("\\", "/") for path in paths}
         return [chunk["id"] for chunk in self.index.chunks if chunk["path"] in wanted]
 
-    def hashes_for_paths(self, paths: Iterable[str]) -> Dict[str, str]:
+    def hashes_for_paths(self, paths: Iterable[str]) -> dict[str, str]:
         wanted = {path.replace("\\", "/") for path in paths}
         return {
             chunk["id"]: chunk["content_hash"]
@@ -182,10 +182,10 @@ class IncrementalIndexer:
             if chunk["path"] in wanted
         }
 
-    def chunk_paths(self, repo_path: Path, paths: Sequence[str]) -> List[Dict]:
+    def chunk_paths(self, repo_path: Path, paths: Sequence[str]) -> list[dict]:
         """Re-chunk the given repo-relative paths from the working tree."""
         repo_path = Path(repo_path)
-        produced: List[Dict] = []
+        produced: list[dict] = []
         for relative in paths:
             target = repo_path / relative
             if not target.is_file():
@@ -202,8 +202,8 @@ class IncrementalIndexer:
         repo_path: Path,
         changes: ChangeSet,
         *,
-        paths_override: Optional[Sequence[str]] = None,
-    ) -> Dict[str, object]:
+        paths_override: Sequence[str] | None = None,
+    ) -> dict[str, object]:
         """Apply a changeset to the index.
 
         ``paths_override`` lets a resumed job re-process only the paths it had not
@@ -220,10 +220,10 @@ class IncrementalIndexer:
 
         # Content addressing: a chunk whose hash is unchanged is the same chunk, so
         # hand back the stored document (and keep its vector) instead of the new one.
-        unchanged_ids: Set[str] = set()
+        unchanged_ids: set[str] = set()
         by_id = {chunk["id"]: chunk for chunk in self.index.chunks}
-        kept: List[Dict] = []
-        genuinely_new: List[Dict] = []
+        kept: list[dict] = []
+        genuinely_new: list[dict] = []
 
         for chunk in fresh_chunks:
             previous_hash = existing_hashes.get(chunk["id"])
@@ -256,9 +256,9 @@ def full_index(
     repo_path: Path,
     *,
     chunker: str = "ast",
-    index: Optional[SearchIndex] = None,
+    index: SearchIndex | None = None,
     embed: bool = True,
-) -> Tuple[SearchIndex, Dict[str, object]]:
+) -> tuple[SearchIndex, dict[str, object]]:
     """Cold index of a whole repo, recording its commit SHA when it is a git repo."""
     from indexer import build_index
 

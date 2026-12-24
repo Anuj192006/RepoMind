@@ -24,13 +24,14 @@ structure, and one writer removes any need for locking around it.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
 
 JOB_STATE_DIR_NAME = ".repomind_index"
 
@@ -44,10 +45,10 @@ TERMINAL_STATUSES = {COMPLETED, FAILED}
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
-def make_job_id(repo_path: str, target_sha: Optional[str], base_sha: Optional[str], chunker: str) -> str:
+def make_job_id(repo_path: str, target_sha: str | None, base_sha: str | None, chunker: str) -> str:
     payload = "|".join([str(Path(repo_path).resolve()), target_sha or "-", base_sha or "-", chunker])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -58,27 +59,27 @@ class IndexJob:
     repo_path: str
     kind: str  # "full" | "incremental"
     chunker: str
-    target_sha: Optional[str] = None
-    base_sha: Optional[str] = None
+    target_sha: str | None = None
+    base_sha: str | None = None
     status: str = QUEUED
     message: str = "Queued."
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
-    started_at: Optional[str] = None
-    completed_at: Optional[str] = None
-    duration_ms: Optional[float] = None
-    pending_paths: List[str] = field(default_factory=list)
-    processed_paths: List[str] = field(default_factory=list)
-    stats: Dict[str, object] = field(default_factory=dict)
-    error: Optional[str] = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    duration_ms: float | None = None
+    pending_paths: list[str] = field(default_factory=list)
+    processed_paths: list[str] = field(default_factory=list)
+    stats: dict[str, object] = field(default_factory=dict)
+    error: str | None = None
     attempts: int = 0
 
     @property
-    def progress(self) -> Dict[str, int]:
+    def progress(self) -> dict[str, int]:
         done = len(self.processed_paths)
         return {"done": done, "pending": len(self.pending_paths), "total": done + len(self.pending_paths)}
 
-    def as_dict(self) -> Dict[str, object]:
+    def as_dict(self) -> dict[str, object]:
         payload = asdict(self)
         payload["progress"] = self.progress
         # The full path lists can be long; the API exposes counts plus a sample.
@@ -105,7 +106,7 @@ class JobStore:
         temporary.write_text(json.dumps(asdict(job), indent=2), encoding="utf-8")
         temporary.replace(target)
 
-    def load(self, job_id: str) -> Optional[IndexJob]:
+    def load(self, job_id: str) -> IndexJob | None:
         target = self.path_for(job_id)
         if not target.exists():
             return None
@@ -114,8 +115,8 @@ class JobStore:
         except Exception:
             return None
 
-    def load_all(self) -> List[IndexJob]:
-        jobs: List[IndexJob] = []
+    def load_all(self) -> list[IndexJob]:
+        jobs: list[IndexJob] = []
         for candidate in sorted(self.dir.glob("*.json")):
             try:
                 jobs.append(IndexJob(**json.loads(candidate.read_text(encoding="utf-8"))))
@@ -134,20 +135,20 @@ class IndexJobQueue:
 
     def __init__(
         self,
-        runner: Callable[[IndexJob, Callable[[List[str], List[str], str], None]], Dict[str, object]],
+        runner: Callable[[IndexJob, Callable[[builtins.list[str], builtins.list[str], str], None]], dict[str, object]],
         *,
         state_dir: Path,
     ) -> None:
         self.store = JobStore(state_dir)
         self.runner = runner
-        self._queue: "asyncio.Queue[str]" = asyncio.Queue()
-        self._jobs: Dict[str, IndexJob] = {job.id: job for job in self.store.load_all()}
-        self._worker: Optional[asyncio.Task] = None
+        self._queue: asyncio.Queue[str] = asyncio.Queue()
+        self._jobs: dict[str, IndexJob] = {job.id: job for job in self.store.load_all()}
+        self._worker: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ lifecycle
-    async def start(self) -> List[str]:
+    async def start(self) -> builtins.list[str]:
         """Start the worker and re-queue anything a previous process left running."""
-        resumed: List[str] = []
+        resumed: list[str] = []
         for job in self._jobs.values():
             if job.status in {RUNNING, QUEUED, INTERRUPTED}:
                 job.status = QUEUED
@@ -198,10 +199,10 @@ class IndexJobQueue:
             self._worker = asyncio.create_task(self._run_worker(), name="repomind-index-worker")
         return job, True
 
-    def get(self, job_id: str) -> Optional[IndexJob]:
+    def get(self, job_id: str) -> IndexJob | None:
         return self._jobs.get(job_id) or self.store.load(job_id)
 
-    def list(self) -> List[IndexJob]:
+    def list(self) -> builtins.list[IndexJob]:
         merged = {job.id: job for job in self.store.load_all()}
         merged.update(self._jobs)
         return sorted(merged.values(), key=lambda job: job.created_at, reverse=True)
@@ -238,7 +239,7 @@ class IndexJobQueue:
         job.error = None
         self.store.save(job)
 
-        def report(processed: List[str], pending: List[str], message: str) -> None:
+        def report(processed: list[str], pending: list[str], message: str) -> None:
             job.processed_paths = processed
             job.pending_paths = pending
             job.message = message

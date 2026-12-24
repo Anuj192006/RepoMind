@@ -7,9 +7,7 @@ index, and unchanged code must not be re-embedded.
 from __future__ import annotations
 
 import pytest
-
 from git_index import (
-    ChangeSet,
     IncrementalIndexer,
     diff_changeset,
     full_index,

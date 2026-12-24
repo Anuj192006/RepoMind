@@ -73,9 +73,8 @@ def test_garbage_values_give_none(tmp_path):
 
 
 def test_health_reports_memory():
-    from fastapi.testclient import TestClient
-
     import main
+    from fastapi.testclient import TestClient
 
     with TestClient(main.app) as client:
         memory = client.get("/api/health").json()["memory"]

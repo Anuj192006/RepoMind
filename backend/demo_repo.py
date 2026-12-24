@@ -16,7 +16,6 @@ import sys
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List
 
 from indexer import build_index
 from search_index import SearchIndex
@@ -28,7 +27,7 @@ INDEX_FILE = DEMO_DIR / f"{DEMO_NAME}.index.json.gz"
 INDEXED_WITH = "ast"
 
 
-def dump_chunks(chunks: List[Dict]) -> bytes:
+def dump_chunks(chunks: list[dict]) -> bytes:
     rows = [
         {
             **chunk,
@@ -42,7 +41,7 @@ def dump_chunks(chunks: List[Dict]) -> bytes:
     return gzip.compress(json.dumps(rows, separators=(",", ":")).encode(), mtime=0)
 
 
-def load_chunks(data: bytes) -> List[Dict]:
+def load_chunks(data: bytes) -> list[dict]:
     chunks = json.loads(gzip.decompress(data))
     for chunk in chunks:
         # Same sharing as documents.make_chunk: one string object per distinct term.

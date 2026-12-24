@@ -23,20 +23,17 @@ import random
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
 
 EVAL_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = EVAL_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 import numpy as np  # noqa: E402
-
 from embeddings import CachedEmbedder  # noqa: E402
 from indexer import build_index  # noqa: E402
-from search_index import CONFIGS, RetrievalConfig, SearchIndex, get_config  # noqa: E402
-
 from metrics import (  # noqa: E402
     MetricSummary,
     QueryOutcome,
@@ -45,6 +42,7 @@ from metrics import (  # noqa: E402
     per_repo_markdown_table,
     summarize,
 )
+from search_index import CONFIGS, RetrievalConfig, SearchIndex, get_config  # noqa: E402
 
 SEED = 1337
 DEFAULT_CONFIGS = ["bm25_only", "vector_only", "hybrid", "hybrid_rerank"]
@@ -61,7 +59,7 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def git_sha(repo: Path) -> Optional[str]:
+def git_sha(repo: Path) -> str | None:
     result = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
     )
@@ -74,8 +72,8 @@ class IndexCache:
     def __init__(self, corpora_dir: Path, embedding_provider: str = "auto") -> None:
         self.corpora_dir = corpora_dir
         self.embedder = CachedEmbedder(embedding_provider)
-        self._indexes: Dict[tuple, SearchIndex] = {}
-        self.build_times: Dict[tuple, float] = {}
+        self._indexes: dict[tuple, SearchIndex] = {}
+        self.build_times: dict[tuple, float] = {}
 
     def get(self, repo: str, chunker: str, *, needs_vectors: bool) -> SearchIndex:
         key = (repo, chunker)
@@ -106,10 +104,10 @@ def run_config(
     queries: Sequence[dict],
     cache: IndexCache,
     *,
-    groq_api_key: Optional[str] = None,
+    groq_api_key: str | None = None,
     verbose: bool = False,
-) -> tuple[MetricSummary, List[QueryOutcome]]:
-    outcomes: List[QueryOutcome] = []
+) -> tuple[MetricSummary, list[QueryOutcome]]:
+    outcomes: list[QueryOutcome] = []
 
     # Warm every index this config touches before timing any query, so build and
     # embedding cost never lands inside a measured latency.
@@ -171,7 +169,7 @@ def _load_reranker():
 
     model = Settings().groq_model
 
-    def rerank(query: str, api_key: str, candidates: List[dict]) -> List[dict]:
+    def rerank(query: str, api_key: str, candidates: list[dict]) -> list[dict]:
         try:
             outcome = asyncio.run(rerank_with_groq(query, api_key, candidates, model=model))
         except Exception as exc:
@@ -181,7 +179,7 @@ def _load_reranker():
             if outcome.ai_error:
                 print(f"    rerank error: {outcome.ai_error}")
             return candidates
-        reordered: List[dict] = []
+        reordered: list[dict] = []
         by_id = {candidate["id"]: candidate for candidate in candidates}
         for result in outcome.results:
             candidate = by_id.get(result.id)
@@ -197,7 +195,7 @@ def _load_reranker():
     return rerank
 
 
-def ablation_configs() -> List[RetrievalConfig]:
+def ablation_configs() -> list[RetrievalConfig]:
     """The matrix that isolates the AST chunker and the RRF change."""
     return [
         get_config("bm25_only", chunker="legacy"),
@@ -256,8 +254,8 @@ def main() -> int:
 
     print(f"{len(queries)} queries over {len({q['repo'] for q in queries})} corpora\n")
 
-    summaries: List[MetricSummary] = []
-    all_outcomes: Dict[str, List[dict]] = {}
+    summaries: list[MetricSummary] = []
+    all_outcomes: dict[str, list[dict]] = {}
 
     for config in configs:
         name = label(config)
@@ -266,7 +264,8 @@ def main() -> int:
             config, queries, cache, groq_api_key=groq_api_key, verbose=args.verbose
         )
         # Keep any "rerank skipped" marker the runner added.
-        summary.config = name if summary.config == config.name else f"{name} {summary.config.split(config.name, 1)[1].strip()}"
+        suffix = summary.config.removeprefix(config.name).strip()
+        summary.config = f"{name} {suffix}".strip()
         summaries.append(summary)
         all_outcomes[name] = [asdict(outcome) for outcome in outcomes]
         print(

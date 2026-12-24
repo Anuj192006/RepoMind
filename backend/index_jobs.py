@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
-
 from git_index import (
     ChangeSet,
     GitError,
@@ -27,6 +26,7 @@ from git_index import (
     resolve_sha,
 )
 from jobs import IndexJob, IndexJobQueue, make_job_id
+from pydantic import BaseModel
 from repo_service import RepoService
 from repos import Repo
 from routes import Service
@@ -36,19 +36,19 @@ logger = logging.getLogger("repomind")
 
 router = APIRouter(prefix="/index-jobs")
 
-ProgressReport = Callable[[List[str], List[str], str], None]
+ProgressReport = Callable[[list[str], list[str], str], None]
 
 
 class IndexJobRequest(BaseModel):
-    repoPath: Optional[str] = None
-    targetSha: Optional[str] = None
-    baseSha: Optional[str] = None
+    repoPath: str | None = None
+    targetSha: str | None = None
+    baseSha: str | None = None
     mode: Literal["auto", "full", "incremental"] = "auto"
     force: bool = False
 
 
 def create_queue(service: RepoService) -> IndexJobQueue:
-    def run(job: IndexJob, report: ProgressReport) -> Dict[str, object]:
+    def run(job: IndexJob, report: ProgressReport) -> dict[str, object]:
         return run_index_job(service, job, report)
 
     return IndexJobQueue(run, state_dir=service.settings.index_state_dir)
@@ -62,7 +62,7 @@ Queue = Annotated[IndexJobQueue, Depends(get_queue)]
 
 
 # -------------------------------------------------------------------------- worker
-def run_index_job(service: RepoService, job: IndexJob, report: ProgressReport) -> Dict[str, object]:
+def run_index_job(service: RepoService, job: IndexJob, report: ProgressReport) -> dict[str, object]:
     """Runs on a worker thread. Progress is reported after each batch of paths, so an
     interrupted job resumes from ``pending_paths`` rather than starting over."""
     if job.kind == "full":
@@ -70,7 +70,7 @@ def run_index_job(service: RepoService, job: IndexJob, report: ProgressReport) -
     return _run_incremental(service, job, report)
 
 
-def _run_full(service: RepoService, job: IndexJob, report: ProgressReport) -> Dict[str, object]:
+def _run_full(service: RepoService, job: IndexJob, report: ProgressReport) -> dict[str, object]:
     repo_path = Path(job.repo_path)
     report([], [], f"Full index of {repo_path.name}...")
     index, stats = full_index(repo_path, chunker=job.chunker, embed=False)
@@ -87,7 +87,7 @@ def _run_full(service: RepoService, job: IndexJob, report: ProgressReport) -> Di
     }
 
 
-def _run_incremental(service: RepoService, job: IndexJob, report: ProgressReport) -> Dict[str, object]:
+def _run_incremental(service: RepoService, job: IndexJob, report: ProgressReport) -> dict[str, object]:
     if service.demo is None or not job.base_sha or not job.target_sha:
         raise RuntimeError("An incremental job needs an indexed repository and two commits")
     index = service.demo.index
@@ -100,7 +100,7 @@ def _run_incremental(service: RepoService, job: IndexJob, report: ProgressReport
     pending = list(job.pending_paths) if resumed else changes.paths_to_chunk
     processed = list(job.processed_paths)
 
-    totals: Dict[str, Any] = dict.fromkeys(
+    totals: dict[str, Any] = dict.fromkeys(
         (
             "chunks_removed",
             "chunks_added",
@@ -145,7 +145,7 @@ def _run_incremental(service: RepoService, job: IndexJob, report: ProgressReport
 
 
 # -------------------------------------------------------------------------- routes
-def resolve_index_target(service: RepoService, raw_path: Optional[str]) -> Path:
+def resolve_index_target(service: RepoService, raw_path: str | None) -> Path:
     """The directory to index: the project, the temp dir, or an explicitly allowed root."""
     if not raw_path:
         if service.demo is None:
@@ -164,13 +164,13 @@ def resolve_index_target(service: RepoService, raw_path: Optional[str]) -> Path:
 
 
 @router.post("")
-async def create_index_job(request: IndexJobRequest, service: Service, queue: Queue) -> Dict[str, Any]:
+async def create_index_job(request: IndexJobRequest, service: Service, queue: Queue) -> dict[str, Any]:
     repo_path = resolve_index_target(service, request.repoPath)
     chunker = service.settings.chunker
     served = service.demo if service.demo is not None and service.demo.root == repo_path else None
     indexed_sha = served.index.commit_sha if served is not None else None
-    target_sha: Optional[str] = None
-    base_sha: Optional[str] = None
+    target_sha: str | None = None
+    base_sha: str | None = None
     kind = "full"
 
     if is_git_repo(repo_path):
@@ -208,7 +208,10 @@ async def create_index_job(request: IndexJobRequest, service: Service, queue: Qu
             # Applying a diff to some other repository's index would corrupt it.
             raise HTTPException(status_code=400, detail="This repository is not indexed yet. Run a full job first.")
         can_increment = (
-            served is not None and base_sha is not None and base_sha != target_sha and commit_exists(repo_path, base_sha)
+            served is not None
+            and base_sha is not None
+            and base_sha != target_sha
+            and commit_exists(repo_path, base_sha)
         )
         if request.mode == "incremental" or (request.mode == "auto" and can_increment):
             kind = "incremental"
@@ -229,12 +232,12 @@ async def create_index_job(request: IndexJobRequest, service: Service, queue: Qu
 
 
 @router.get("")
-async def list_index_jobs(queue: Queue, limit: int = 20) -> Dict[str, Any]:
+async def list_index_jobs(queue: Queue, limit: int = 20) -> dict[str, Any]:
     return {"jobs": [job.as_dict() for job in queue.list()[: max(1, min(limit, 100))]]}
 
 
 @router.get("/{job_id}")
-async def get_index_job(job_id: str, queue: Queue) -> Dict[str, Any]:
+async def get_index_job(job_id: str, queue: Queue) -> dict[str, Any]:
     job = queue.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")

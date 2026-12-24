@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import BinaryIO
 
 from fastapi import HTTPException
-
 from indexer import MAX_FILE_SIZE_BYTES, is_indexable_name
 from safe_paths import PathEscapesRoot, resolve_inside
 

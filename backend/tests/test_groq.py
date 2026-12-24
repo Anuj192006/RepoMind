@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 
+import groq_client
 import httpx
 import pytest
-
-import groq_client
 from settings import DEFAULT_GROQ_MODEL, Settings
 
 # Groq shut these down for free and developer tiers on 2026-08-16.

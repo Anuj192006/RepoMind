@@ -19,9 +19,9 @@ from __future__ import annotations
 import hashlib
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from text_utils import (
     body_terms,
@@ -30,7 +30,6 @@ from text_utils import (
     normalize_identifier,
     tokenize,
 )
-
 
 # BM25 reads at most the first 400 terms of a body (text_utils.body_terms), and the file
 # preview reads the file, so text beyond this is only memory. A minified file is one long
@@ -49,14 +48,14 @@ def content_hash(embed_text: str) -> str:
     return hashlib.sha256(embed_text.encode("utf-8")).hexdigest()
 
 
-def embed_text_of(chunk: Dict) -> str:
+def embed_text_of(chunk: dict) -> str:
     """Context header + body: what gets embedded and what ``content_hash`` addresses."""
     header = chunk.get("context_header") or ""
     return f"{header}\n{chunk['content']}" if header else chunk["content"]
 
 
 @lru_cache(maxsize=256)
-def _path_terms(relative_path: str) -> Tuple[Tuple[str, ...], FrozenSet[str]]:
+def _path_terms(relative_path: str) -> tuple[tuple[str, ...], frozenset[str]]:
     """Tokenised once per file, so all of a file's chunks share one frozenset.
 
     Bounded: chunks of one file are made back to back, and an unbounded cache would
@@ -70,7 +69,7 @@ def make_chunk(
     relative_path: str,
     language: str,
     content_lines: Sequence[str],
-    symbol_name: Optional[str],
+    symbol_name: str | None,
     symbol_kind: str,
     start_line: int,
     end_line: int,
@@ -79,7 +78,7 @@ def make_chunk(
     term_mode: str = "legacy",
     part_index: int = 1,
     part_total: int = 1,
-) -> Dict:
+) -> dict:
     """Build one index document.
 
     ``term_mode="legacy"`` reproduces the original term vector exactly (de-duplicated
@@ -138,8 +137,8 @@ def make_chunk(
     }
 
 
-def dedupe_chunks(chunks: List[Dict]) -> List[Dict]:
-    unique_chunks: Dict[tuple, Dict] = {}
+def dedupe_chunks(chunks: list[dict]) -> list[dict]:
+    unique_chunks: dict[tuple, dict] = {}
 
     for chunk in chunks:
         key = (

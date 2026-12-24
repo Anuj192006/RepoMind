@@ -5,10 +5,8 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
 
 import httpx
-
 from schemas import SearchResult
 
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -28,7 +26,7 @@ def coerce_int(value: object) -> int:
         return 0
 
 
-def build_candidate_payload(candidates: List[Dict]) -> List[Dict]:
+def build_candidate_payload(candidates: list[dict]) -> list[dict]:
     """The candidates as sent to the model, with code trimmed to fit the token budget."""
     payload = [
         {
@@ -46,7 +44,7 @@ def build_candidate_payload(candidates: List[Dict]) -> List[Dict]:
     left_for_code = max(0, MAX_CANDIDATES_CHARS - len(json.dumps(payload)))
     # Escaping newlines and quotes makes JSON longer than the source; measure it escaped.
     per_chunk = min(MAX_CHUNK_CHARS, left_for_code // len(payload))
-    for item, chunk in zip(payload, candidates):
+    for item, chunk in zip(payload, candidates, strict=True):
         code = chunk["content"][:per_chunk]
         while code and len(json.dumps(code)) - 2 > per_chunk:
             code = code[: int(len(code) * per_chunk / (len(json.dumps(code)) - 2))]
@@ -56,8 +54,8 @@ def build_candidate_payload(candidates: List[Dict]) -> List[Dict]:
 
 @dataclass
 class GroqRankResult:
-    results: List[SearchResult]
-    ai_error: Optional[str] = None
+    results: list[SearchResult]
+    ai_error: str | None = None
 
 
 def clamp_confidence(value: object) -> float:
@@ -68,7 +66,7 @@ def clamp_confidence(value: object) -> float:
     return max(0.0, min(1.0, numeric))
 
 
-def find_candidate_match(ai_item: Dict, candidates: List[Dict]) -> Optional[Dict]:
+def find_candidate_match(ai_item: dict, candidates: list[dict]) -> dict | None:
     file_path = str(ai_item.get("filePath", "")).strip()
     symbol_name = str(ai_item.get("symbolName", "")).strip()
     start_line = coerce_int(ai_item.get("startLine", 0))
@@ -103,7 +101,7 @@ def find_candidate_match(ai_item: Dict, candidates: List[Dict]) -> Optional[Dict
     return None
 
 
-def parse_groq_json_content(content: object) -> Optional[Dict]:
+def parse_groq_json_content(content: object) -> dict | None:
     if not isinstance(content, str):
         return None
 
@@ -126,14 +124,14 @@ def parse_groq_json_content(content: object) -> Optional[Dict]:
 
 
 async def rerank_with_groq(
-    query: str, groq_api_key: str, candidates: List[Dict], *, model: str
+    query: str, groq_api_key: str, candidates: list[dict], *, model: str
 ) -> GroqRankResult:
     system_prompt = (
         "You are an AI code search reranker. "
         "Pick only from the provided candidate code chunks. "
         "Return strict JSON only, no markdown, no prose. "
         "Use this exact schema: "
-        "{\"results\":[{\"filePath\":\"\",\"symbolName\":\"\",\"startLine\":0,\"endLine\":0,\"confidence\":0,\"reason\":\"\"}]}. "
+        '{"results":[{"filePath":"","symbolName":"","startLine":0,"endLine":0,"confidence":0,"reason":""}]}. '
         "Each result must copy exact filePath, symbolName, startLine, and endLine values from the candidates. "
         "Return at most 8 results ordered best to worst. "
         "Confidence must be a number between 0 and 1. "
@@ -197,7 +195,7 @@ async def rerank_with_groq(
     if not isinstance(ai_results, list):
         return GroqRankResult(results=[], ai_error="Groq returned malformed JSON. Showing local search results.")
 
-    reranked_results: List[SearchResult] = []
+    reranked_results: list[SearchResult] = []
     seen_ids = set()
 
     for item in ai_results[:RERANKED_RESULT_LIMIT]:
@@ -232,7 +230,9 @@ async def rerank_with_groq(
         )
 
     if not reranked_results:
-        return GroqRankResult(results=[], ai_error="Groq could not confidently map results back to code. Showing local search results.")
+        return GroqRankResult(
+            results=[], ai_error="Groq could not confidently map results back to code. Showing local search results."
+        )
 
     reranked_results.sort(key=lambda result: result.confidence, reverse=True)
     return GroqRankResult(results=reranked_results)

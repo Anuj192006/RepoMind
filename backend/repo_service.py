@@ -10,7 +10,7 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Dict, List, Optional, Tuple
+from typing import BinaryIO
 
 from allocator import return_free_memory
 from demo_repo import DEMO_NAME, load_demo_index
@@ -34,11 +34,11 @@ class AlreadyIndexing(RuntimeError):
 @dataclass
 class VectorStatus:
     enabled: bool
-    provider: Optional[str] = None
-    error: Optional[str] = None
+    provider: str | None = None
+    error: str | None = None
 
 
-def vectors_unavailable_reason(provider: str) -> Optional[str]:
+def vectors_unavailable_reason(provider: str) -> str | None:
     """Why vector retrieval must not be served with this provider setting, or None.
 
     Without sentence-transformers, `auto` would mean hashing vectors, and hybrid search
@@ -54,13 +54,13 @@ def vectors_unavailable_reason(provider: str) -> Optional[str]:
 
 
 class RepoService:
-    def __init__(self, settings: Settings, *, upload_limits: Optional[UploadLimits] = None) -> None:
+    def __init__(self, settings: Settings, *, upload_limits: UploadLimits | None = None) -> None:
         self.settings = settings
         self.upload_limits = upload_limits or UploadLimits()
         self.visitors = RepoStore(budget=settings.budget_chunks, max_repos=settings.max_visitor_repos)
-        self.demo: Optional[Repo] = None
+        self.demo: Repo | None = None
         self.vectors = VectorStatus(enabled=settings.retrieval_config.use_vector)
-        self._embedder: Optional[CachedEmbedder] = None
+        self._embedder: CachedEmbedder | None = None
         self._build_lock = threading.Lock()
 
     # ------------------------------------------------------------------ lifecycle
@@ -89,8 +89,8 @@ class RepoService:
 
     # ------------------------------------------------------------------- uploads
     def index_upload(
-        self, source: BinaryIO, filename: str, *, token: Optional[str] = None
-    ) -> Tuple[str, Repo]:
+        self, source: BinaryIO, filename: str, *, token: str | None = None
+    ) -> tuple[str, Repo]:
         """Index an uploaded zip for one visitor. Returns their token and repository.
 
         The visitor's previous repository is kept until this one is ready, unless its
@@ -113,13 +113,13 @@ class RepoService:
         finally:
             self._build_lock.release()
 
-    def _build_repo(self, source: BinaryIO, filename: str, workdir: Path, token: Optional[str]) -> Repo:
+    def _build_repo(self, source: BinaryIO, filename: str, workdir: Path, token: str | None) -> Repo:
         deadline = time.monotonic() + self.settings.index_timeout_seconds
         with stage("unpack"):
             root = self._unpack(source, workdir)
         meter = ChunkMeter()
 
-        def make_room(chunks: List[Dict]) -> None:
+        def make_room(chunks: list[dict]) -> None:
             if self.visitors.make_room(meter.add(chunks), owner=token):
                 return_free_memory()
 

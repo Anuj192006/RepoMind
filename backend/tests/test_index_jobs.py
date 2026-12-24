@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 import pytest
-
 from conftest import SAMPLE_REPO
 
 
@@ -24,7 +23,13 @@ def _finish(client, job_id: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "method, url", [("post", "/api/index-jobs"), ("get", "/api/index-jobs"), ("get", "/api/index-jobs/x"), ("post", "/index-jobs")]
+    "method, url",
+    [
+        ("post", "/api/index-jobs"),
+        ("get", "/api/index-jobs"),
+        ("get", "/api/index-jobs/x"),
+        ("post", "/index-jobs"),
+    ],
 )
 def test_routes_do_not_exist_unless_enabled(client, method, url):
     """The caller picks the served directory: pointed at the project, that serves .env."""

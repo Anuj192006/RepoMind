@@ -18,7 +18,7 @@ compared against, per the project's requirement that a regression be revertible.
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from collections.abc import Iterable, Mapping, Sequence
 
 DEFAULT_RRF_K = 60
 
@@ -27,8 +27,8 @@ def reciprocal_rank_fusion(
     ranked_lists: Mapping[str, Sequence[str]],
     *,
     k: int = DEFAULT_RRF_K,
-    weights: Optional[Mapping[str, float]] = None,
-) -> List[Tuple[str, float]]:
+    weights: Mapping[str, float] | None = None,
+) -> list[tuple[str, float]]:
     """Fuse named ranked lists of document ids into one ranking.
 
     ``ranked_lists`` maps a retriever name to its ids in descending relevance. Ids
@@ -40,8 +40,8 @@ def reciprocal_rank_fusion(
         raise ValueError("RRF k must be positive")
 
     weights = weights or {}
-    scores: Dict[str, float] = {}
-    best_rank: Dict[str, int] = {}
+    scores: dict[str, float] = {}
+    best_rank: dict[str, int] = {}
 
     for retriever, doc_ids in ranked_lists.items():
         weight = float(weights.get(retriever, 1.0))
@@ -62,11 +62,11 @@ def reciprocal_rank_fusion(
 def fuse_weighted(
     score_lists: Mapping[str, Mapping[str, float]],
     *,
-    weights: Optional[Mapping[str, float]] = None,
-) -> List[Tuple[str, float]]:
+    weights: Mapping[str, float] | None = None,
+) -> list[tuple[str, float]]:
     """Legacy weighted addition of raw scores, retained for comparison only."""
     weights = weights or {}
-    scores: Dict[str, float] = {}
+    scores: dict[str, float] = {}
 
     for retriever, doc_scores in score_lists.items():
         weight = float(weights.get(retriever, 1.0))
@@ -76,7 +76,7 @@ def fuse_weighted(
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 
-def rank_ids_by_score(scored: Iterable[Tuple[str, float]], *, limit: Optional[int] = None) -> List[str]:
+def rank_ids_by_score(scored: Iterable[tuple[str, float]], *, limit: int | None = None) -> list[str]:
     """Sort ``(id, score)`` pairs descending and return just the ids."""
     ordered = sorted(scored, key=lambda item: (-item[1], item[0]))
     ids = [doc_id for doc_id, _ in ordered]

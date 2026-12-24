@@ -9,12 +9,11 @@ import time
 
 import httpx
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 import repo_service
 import routes
 from conftest import upload, zip_bytes
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from indexer import MAX_FILE_SIZE_BYTES
 from main import create_app, mount_frontend
 from settings import Settings

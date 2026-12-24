@@ -10,7 +10,6 @@ import io
 import zipfile
 
 import pytest
-
 from uploads import (
     ArchiveRejected,
     UploadLimits,
@@ -81,7 +80,9 @@ class TestExtractZip:
     def test_skips_entries_too_large_to_index(self, tmp_path):
         archive = _zip(tmp_path, {"small.py": "x = 1\n", "huge.min.js": b"a" * (200 * 1024)})
         dest = tmp_path / "out"
-        limits = UploadLimits(max_zip_bytes=64 * 1024, max_entries=10, max_total_bytes=1024 * 1024, max_entry_bytes=128 * 1024)
+        limits = UploadLimits(
+            max_zip_bytes=64 * 1024, max_entries=10, max_total_bytes=1024 * 1024, max_entry_bytes=128 * 1024
+        )
         extract_zip(archive, dest, limits)
         assert (dest / "small.py").exists()
         assert not (dest / "huge.min.js").exists()

@@ -17,7 +17,6 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
 
 from documents import dedupe_chunks, make_chunk
 from text_utils import RESERVED_KEYWORDS, get_language
@@ -51,7 +50,7 @@ C_LIKE_FUNCTION_PATTERN = re.compile(
 )
 
 
-def find_brace_block_end(lines: List[str], start_index: int) -> int:
+def find_brace_block_end(lines: list[str], start_index: int) -> int:
     brace_balance = 0
     saw_opening_brace = False
 
@@ -73,7 +72,7 @@ def find_brace_block_end(lines: List[str], start_index: int) -> int:
     return len(lines)
 
 
-def classify_js_symbol(symbol_name: Optional[str], relative_path: str, content: str, base_kind: str) -> str:
+def classify_js_symbol(symbol_name: str | None, relative_path: str, content: str, base_kind: str) -> str:
     if base_kind == "route_handler":
         return base_kind
     if base_kind == "class":
@@ -87,7 +86,8 @@ def classify_js_symbol(symbol_name: Optional[str], relative_path: str, content: 
     if name[:1].isupper() or re.search(r"return\s*\(\s*<", content):
         return "component"
 
-    if "/api/" in relative_path or "\\api\\" in relative_path or re.search(r"\b(req|request)\b.*\b(res|response)\b", content):
+    in_api_directory = "/api/" in relative_path or "\\api\\" in relative_path
+    if in_api_directory or re.search(r"\b(req|request)\b.*\b(res|response)\b", content):
         return "api_function"
 
     if "utils" in relative_path or "helpers" in relative_path:
@@ -96,21 +96,21 @@ def classify_js_symbol(symbol_name: Optional[str], relative_path: str, content: 
     return "function"
 
 
-def extract_python_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
+def extract_python_chunks(content: str, relative_path: str, language: str) -> list[dict]:
     lines = content.splitlines()
-    chunks: List[Dict] = []
+    chunks: list[dict] = []
 
     try:
         tree = ast.parse(content)
     except SyntaxError:
         return chunks
 
-    parent_map: Dict[ast.AST, ast.AST] = {}
+    parent_map: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             parent_map[child] = parent
 
-    nodes: List[ast.AST] = []
+    nodes: list[ast.AST] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if getattr(node, "lineno", None) and getattr(node, "end_lineno", None):
@@ -153,13 +153,13 @@ def extract_python_chunks(content: str, relative_path: str, language: str) -> Li
     return dedupe_chunks(chunks)
 
 
-def extract_javascript_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
+def extract_javascript_chunks(content: str, relative_path: str, language: str) -> list[dict]:
     lines = content.splitlines()
-    chunks: List[Dict] = []
+    chunks: list[dict] = []
 
     for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        base_kind: Optional[str] = None
+        symbol_name: str | None = None
+        base_kind: str | None = None
 
         route_match = JS_ROUTE_PATTERN.match(line)
         if route_match:
@@ -208,13 +208,13 @@ def extract_javascript_chunks(content: str, relative_path: str, language: str) -
     return dedupe_chunks(chunks)
 
 
-def extract_go_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
+def extract_go_chunks(content: str, relative_path: str, language: str) -> list[dict]:
     lines = content.splitlines()
-    chunks: List[Dict] = []
+    chunks: list[dict] = []
 
     for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        symbol_kind: Optional[str] = None
+        symbol_name: str | None = None
+        symbol_kind: str | None = None
 
         function_match = GO_FUNCTION_PATTERN.match(line)
         type_match = GO_TYPE_PATTERN.match(line)
@@ -244,13 +244,13 @@ def extract_go_chunks(content: str, relative_path: str, language: str) -> List[D
     return dedupe_chunks(chunks)
 
 
-def extract_rust_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
+def extract_rust_chunks(content: str, relative_path: str, language: str) -> list[dict]:
     lines = content.splitlines()
-    chunks: List[Dict] = []
+    chunks: list[dict] = []
 
     for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        symbol_kind: Optional[str] = None
+        symbol_name: str | None = None
+        symbol_kind: str | None = None
 
         for pattern, kind in (
             (RUST_FUNCTION_PATTERN, "function"),
@@ -283,13 +283,13 @@ def extract_rust_chunks(content: str, relative_path: str, language: str) -> List
     return dedupe_chunks(chunks)
 
 
-def extract_c_like_chunks(content: str, relative_path: str, language: str) -> List[Dict]:
+def extract_c_like_chunks(content: str, relative_path: str, language: str) -> list[dict]:
     lines = content.splitlines()
-    chunks: List[Dict] = []
+    chunks: list[dict] = []
 
     for index, line in enumerate(lines):
-        symbol_name: Optional[str] = None
-        symbol_kind: Optional[str] = None
+        symbol_name: str | None = None
+        symbol_kind: str | None = None
 
         for pattern, kind in (
             (C_LIKE_CLASS_PATTERN, "class"),
@@ -324,7 +324,7 @@ def extract_c_like_chunks(content: str, relative_path: str, language: str) -> Li
     return dedupe_chunks(chunks)
 
 
-def extract_fallback_chunk(content: str, relative_path: str, language: str) -> List[Dict]:
+def extract_fallback_chunk(content: str, relative_path: str, language: str) -> list[dict]:
     lines = content.splitlines()
     if not lines:
         return []
@@ -341,7 +341,7 @@ def extract_fallback_chunk(content: str, relative_path: str, language: str) -> L
     ]
 
 
-def extract_legacy_chunks(relative_path: str, content: str) -> List[Dict]:
+def extract_legacy_chunks(relative_path: str, content: str) -> list[dict]:
     language = get_language(relative_path)
     suffix = Path(relative_path).suffix.lower()
 

@@ -6,7 +6,6 @@ from __future__ import annotations
 import gc
 
 import pytest
-
 from conftest import upload
 
 SESSION = "X-RepoMind-Session"

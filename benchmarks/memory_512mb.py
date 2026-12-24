@@ -64,11 +64,11 @@ def write_hostile(name: str, path: Path) -> None:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         if name == "unique-words":
             for i in range(50):
-                functions = (
-                    f"def f{i}_{j}():\n    x = [{','.join(''.join(rng.choices('bcdfghjklm', k=7)) for _ in range(390))}]\n"
-                    for j in range(150)
-                )
-                archive.writestr(f"r/f{i}.py", "\n".join(functions))
+                source = ""
+                for j in range(150):
+                    words = ",".join("".join(rng.choices("bcdfghjklm", k=7)) for _ in range(390))
+                    source += f"def f{i}_{j}():\n    x = [{words}]\n\n"
+                archive.writestr(f"r/f{i}.py", source)
         else:
             for i in range(1_300 if name == "wide-text" else 4_000):
                 archive.writestr(f"r/d{i}.json", '{"k": "\U0001f600' + "word " * 6_400 + '"}')

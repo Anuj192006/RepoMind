@@ -15,8 +15,8 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional
 
 from chunking import (
     AST_SUFFIXES,
@@ -167,7 +167,7 @@ def iter_source_files(root: Path) -> Iterator[Path]:
                 yield file_path
 
 
-def read_source(path: Path) -> Optional[str]:
+def read_source(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8", errors="ignore")
     except Exception as exc:
@@ -175,7 +175,7 @@ def read_source(path: Path) -> Optional[str]:
         return None
 
 
-def fallback_chunk(relative_path: str, content: str) -> List[Dict]:
+def fallback_chunk(relative_path: str, content: str) -> list[dict]:
     lines = content.splitlines()
     if not lines:
         return []
@@ -194,7 +194,7 @@ def fallback_chunk(relative_path: str, content: str) -> List[Dict]:
     ]
 
 
-def chunk_file(relative_path: str, content: str, *, chunker: str = "ast") -> List[Dict]:
+def chunk_file(relative_path: str, content: str, *, chunker: str = "ast") -> list[dict]:
     """Chunk one file's text into index documents."""
     language = get_language(relative_path)
     suffix = Path(relative_path).suffix.lower()
@@ -203,7 +203,7 @@ def chunk_file(relative_path: str, content: str, *, chunker: str = "ast") -> Lis
         spans = extract_ast_spans(relative_path, content)
         if spans:
             lines = content.splitlines()
-            chunks: List[Dict] = []
+            chunks: list[dict] = []
             for span in spans:
                 header = build_context_header(relative_path, span, language=language)
                 chunk = make_chunk(
@@ -236,9 +236,9 @@ def build_chunks(
     repo_path: Path,
     *,
     chunker: str = "ast",
-    on_chunks: Optional[Callable[[List[Dict]], object]] = None,
-    deadline: Optional[float] = None,
-) -> List[Dict]:
+    on_chunks: Callable[[list[dict]], object] | None = None,
+    deadline: float | None = None,
+) -> list[dict]:
     """Chunk every indexable file.
 
     ``on_chunks`` gets each file's chunks as they are made and may raise to stop, so a
@@ -246,7 +246,7 @@ def build_chunks(
     ``deadline`` is a ``time.monotonic()`` value, checked before each file.
     """
     repo_path = Path(repo_path)
-    all_chunks: List[Dict] = []
+    all_chunks: list[dict] = []
 
     for file_path in iter_source_files(repo_path):
         if deadline is not None and time.monotonic() > deadline:
@@ -267,10 +267,10 @@ def build_index(
     repo_path: Path,
     *,
     chunker: str = "ast",
-    index: Optional[SearchIndex] = None,
-    commit_sha: Optional[str] = None,
-    on_chunks: Optional[Callable[[List[Dict]], object]] = None,
-    deadline: Optional[float] = None,
+    index: SearchIndex | None = None,
+    commit_sha: str | None = None,
+    on_chunks: Callable[[list[dict]], object] | None = None,
+    deadline: float | None = None,
 ) -> SearchIndex:
     repo_path = Path(repo_path)
     chunks = build_chunks(repo_path, chunker=chunker, on_chunks=on_chunks, deadline=deadline)

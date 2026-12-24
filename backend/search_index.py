@@ -23,13 +23,12 @@ from __future__ import annotations
 import heapq
 import math
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
-
 from documents import embed_text_of
 from embeddings import CachedEmbedder
 from fusion import DEFAULT_RRF_K, fuse_weighted, reciprocal_rank_fusion
@@ -60,9 +59,9 @@ FUZZY_WEIGHT = 0.75
 FUSION_LEXICAL_DEPTH = 100
 
 
-def build_query_terms(query: str) -> List[Tuple[str, float]]:
+def build_query_terms(query: str) -> list[tuple[str, float]]:
     """Query tokens plus synonym expansions at a reduced weight."""
-    weighted_terms: List[Tuple[str, float]] = []
+    weighted_terms: list[tuple[str, float]] = []
     seen = set()
 
     for term in tokenize(query):
@@ -107,7 +106,7 @@ class RetrievalConfig:
         return f"{joined}, chunker={self.chunker}"
 
 
-CONFIGS: Dict[str, RetrievalConfig] = {
+CONFIGS: dict[str, RetrievalConfig] = {
     "bm25_only": RetrievalConfig(name="bm25_only", use_lexical=True, use_vector=False, fusion="none"),
     "vector_only": RetrievalConfig(name="vector_only", use_lexical=False, use_vector=True, fusion="none"),
     "hybrid": RetrievalConfig(name="hybrid", use_lexical=True, use_vector=True, fusion="rrf"),
@@ -130,19 +129,21 @@ def get_config(name: str, **overrides) -> RetrievalConfig:
 class SearchIndex:
     """Holds chunk documents plus the lexical and vector structures over them."""
 
-    def __init__(self, *, embedder: Optional[CachedEmbedder] = None) -> None:
-        self.chunks: List[Dict] = []
+    def __init__(self, *, embedder: CachedEmbedder | None = None) -> None:
+        self.chunks: list[dict] = []
         self.doc_frequencies: Counter = Counter()
         self.average_document_length: float = 0.0
-        self.repo_path: Optional[Path] = None
-        self.commit_sha: Optional[str] = None
+        self.repo_path: Path | None = None
+        self.commit_sha: str | None = None
         self._embedder = embedder
-        self._vectors: Optional[np.ndarray] = None
-        self._vector_ids: List[str] = []
-        self._by_id: Dict[str, Dict] = {}
+        self._vectors: np.ndarray | None = None
+        self._vector_ids: list[str] = []
+        self._by_id: dict[str, dict] = {}
 
     # ---------------------------------------------------------------- build
-    def set_chunks(self, chunks: Sequence[Dict], *, repo_path: Optional[Path] = None, commit_sha: Optional[str] = None) -> None:
+    def set_chunks(
+        self, chunks: Sequence[dict], *, repo_path: Path | None = None, commit_sha: str | None = None
+    ) -> None:
         self.chunks = list(chunks)
         self._by_id = {chunk["id"]: chunk for chunk in self.chunks}
         self.doc_frequencies, self.average_document_length = self._prepare_lexical(self.chunks)
@@ -155,9 +156,9 @@ class SearchIndex:
         self,
         *,
         removed_ids: Iterable[str] = (),
-        added_chunks: Sequence[Dict] = (),
-        commit_sha: Optional[str] = None,
-    ) -> Dict[str, int]:
+        added_chunks: Sequence[dict] = (),
+        commit_sha: str | None = None,
+    ) -> dict[str, int]:
         """Apply an incremental change without rebuilding the whole index.
 
         Vectors for surviving chunks are carried over, so only genuinely new chunks
@@ -175,7 +176,7 @@ class SearchIndex:
         # Vectors are reused by *content hash*, never by chunk id. A chunk id is
         # path:lines:symbol, which is unchanged when a function body is edited in
         # place — keying on it would hand the edited chunk its stale embedding.
-        old_rows: Dict[str, np.ndarray] = {}
+        old_rows: dict[str, np.ndarray] = {}
         if had_vectors and self._vectors is not None:
             by_id = {chunk["id"]: chunk for chunk in self.chunks}
             for position, chunk_id in enumerate(self._vector_ids):
@@ -190,13 +191,13 @@ class SearchIndex:
         if had_vectors:
             missing = [chunk for chunk in new_chunks if chunk["content_hash"] not in old_rows]
             # Two chunks can share a content hash (identical text), so embed uniques.
-            unique_missing: Dict[str, Dict] = {}
+            unique_missing: dict[str, dict] = {}
             for chunk in missing:
                 unique_missing.setdefault(chunk["content_hash"], chunk)
             embedded = len(unique_missing)
 
             dim = next(iter(old_rows.values())).shape[0] if old_rows else (self.embedder.dim or 384)
-            fresh_rows: Dict[str, np.ndarray] = {}
+            fresh_rows: dict[str, np.ndarray] = {}
             if unique_missing:
                 hashes = list(unique_missing)
                 encoded = self.embedder.encode(
@@ -226,7 +227,7 @@ class SearchIndex:
         }
 
     @staticmethod
-    def _prepare_lexical(chunks: Sequence[Dict]) -> Tuple[Counter, float]:
+    def _prepare_lexical(chunks: Sequence[dict]) -> tuple[Counter, float]:
         if not chunks:
             return Counter(), 0.0
         df_counter: Counter = Counter()
@@ -248,7 +249,7 @@ class SearchIndex:
         self._vectors = None
         self._vector_ids = []
 
-    def embed_text_for(self, chunk: Dict) -> str:
+    def embed_text_for(self, chunk: dict) -> str:
         """Text handed to the embedding model: context header + code body."""
         return embed_text_of(chunk)
 
@@ -272,7 +273,7 @@ class SearchIndex:
         return self._vectors is not None and len(self._vector_ids) == len(self.chunks)
 
     # ------------------------------------------------------------- scoring
-    def bm25_score(self, weighted_terms: Sequence[Tuple[str, float]], chunk: Dict) -> float:
+    def bm25_score(self, weighted_terms: Sequence[tuple[str, float]], chunk: dict) -> float:
         if not self.chunks:
             return 0.0
 
@@ -293,13 +294,13 @@ class SearchIndex:
         return score
 
     @staticmethod
-    def fuzzy_score(query: str, chunk: Dict) -> float:
+    def fuzzy_score(query: str, chunk: dict) -> float:
         normalized_query = normalize_identifier(query)
         if not normalized_query:
             return 0.0
         return SequenceMatcher(None, normalized_query, chunk["search_text"]).ratio()
 
-    def lexical_scores(self, query: str, *, exact_top: Optional[int] = None) -> Dict[str, float]:
+    def lexical_scores(self, query: str, *, exact_top: int | None = None) -> dict[str, float]:
         """The production lexical scorer: BM25 plus overlap and fuzzy bonuses.
 
         The fuzzy bonus is a character-level diff and dominates the cost of a search, so
@@ -312,8 +313,8 @@ class SearchIndex:
         weighted_terms = build_query_terms(query)
         raw_terms = {term for term, _ in weighted_terms}
         fuzzy_query_length = len(normalize_identifier(query))
-        scores: Dict[str, float] = {}
-        bounded: List[Tuple[float, int, float]] = []
+        scores: dict[str, float] = {}
+        bounded: list[tuple[float, int, float]] = []
 
         for position, chunk in enumerate(self.chunks):
             base = (
@@ -327,7 +328,7 @@ class SearchIndex:
             bounded.append((-(base + bound * FUZZY_WEIGHT), position, base))
 
         bounded.sort()
-        best: List[float] = []  # min-heap of the exact_top best final scores so far
+        best: list[float] = []  # min-heap of the exact_top best final scores so far
         for negative_bound, position, base in bounded:
             if exact_top is not None and len(best) >= exact_top and -negative_bound < best[0]:
                 break
@@ -342,7 +343,7 @@ class SearchIndex:
 
         return scores
 
-    def vector_scores(self, query: str) -> Dict[str, float]:
+    def vector_scores(self, query: str) -> dict[str, float]:
         self.ensure_vectors()
         if self._vectors is None or self._vectors.size == 0:
             return {}
@@ -351,10 +352,10 @@ class SearchIndex:
         if norm > 0:
             query_vector = query_vector / norm
         similarities = self._vectors @ query_vector
-        return {chunk_id: float(score) for chunk_id, score in zip(self._vector_ids, similarities)}
+        return {chunk_id: float(score) for chunk_id, score in zip(self._vector_ids, similarities, strict=True)}
 
     # -------------------------------------------------------------- search
-    def retrieve(self, query: str, config: RetrievalConfig, *, limit: Optional[int] = None) -> List[Dict]:
+    def retrieve(self, query: str, config: RetrievalConfig, *, limit: int | None = None) -> list[dict]:
         """Rank chunks for a query. Returns chunk dicts with a ``local_score`` added.
 
         The LLM rerank step is *not* applied here; it is async and lives in the HTTP
@@ -388,7 +389,7 @@ class SearchIndex:
         else:
             ordered = sorted(lexical.items(), key=lambda item: (-item[1], item[0]))
 
-        results: List[Dict] = []
+        results: list[dict] = []
         for chunk_id, score in ordered[:limit]:
             chunk = self._by_id.get(chunk_id)
             if chunk is None:
@@ -401,14 +402,15 @@ class SearchIndex:
 
         if not results:
             # Preserve the original behaviour of returning *something* indexable.
-            return [{**chunk, "local_score": 0.0, "lexical_score": 0.0, "vector_score": 0.0} for chunk in self.chunks[:limit]]
+            no_scores = {"local_score": 0.0, "lexical_score": 0.0, "vector_score": 0.0}
+            return [{**chunk, **no_scores} for chunk in self.chunks[:limit]]
 
         return results
 
-    def get(self, chunk_id: str) -> Optional[Dict]:
+    def get(self, chunk_id: str) -> dict | None:
         return self._by_id.get(chunk_id)
 
-    def vector_for(self, chunk_id: str) -> Optional[np.ndarray]:
+    def vector_for(self, chunk_id: str) -> np.ndarray | None:
         """The stored embedding for a chunk, or None. Used by tests and diagnostics."""
         if self._vectors is None or chunk_id not in self._vector_ids:
             return None
@@ -424,11 +426,11 @@ def _fuzzy_ratio_bound(query_length: int, text_length: int) -> float:
     return 2.0 * min(query_length, text_length) / total if total else 0.0
 
 
-def _ids_by_score(scores: Dict[str, float]) -> List[str]:
+def _ids_by_score(scores: dict[str, float]) -> list[str]:
     return [chunk_id for chunk_id, _ in sorted(scores.items(), key=lambda item: (-item[1], item[0]))]
 
 
-def _min_max_normalize(scores: Dict[str, float]) -> Dict[str, float]:
+def _min_max_normalize(scores: dict[str, float]) -> dict[str, float]:
     """Scale scores to [0, 1]. Needed before any weighted addition is meaningful."""
     if not scores:
         return {}

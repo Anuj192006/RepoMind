@@ -1,0 +1,10 @@
+target-version = "py311"
+line-length = 120
+# Third-party code (corpora) and the repository the tests index are not ours to lint.
+extend-exclude = ["eval/corpora", "benchmarks/corpora", "backend/tests/sample_repo", "node_modules"]
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.File"]

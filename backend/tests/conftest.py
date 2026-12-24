@@ -39,7 +39,6 @@ def upload(client, members: dict, *, session: str | None = None, name: str = "pr
 def make_client():
     """``make_client(budget_chunks=10)``: a started app with those settings."""
     from fastapi.testclient import TestClient
-
     from main import create_app
     from settings import Settings
 
@@ -60,7 +59,6 @@ def make_client():
 def client():
     """The app with default settings. Tests may upload, but must not change settings."""
     from fastapi.testclient import TestClient
-
     from main import create_app
 
     with TestClient(create_app()) as test_client:

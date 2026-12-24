@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Optional
-
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
-from fastapi.concurrency import run_in_threadpool
+from typing import Annotated, Any
 
 from chunking import grammar_status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from groq_client import rerank_with_groq
 from indexer import (
     MAX_FILE_SIZE_BYTES,
@@ -46,7 +45,7 @@ def get_service(request: Request) -> RepoService:
 
 
 Service = Annotated[RepoService, Depends(get_service)]
-SessionToken = Annotated[Optional[str], Header(alias=SESSION_HEADER, max_length=100)]
+SessionToken = Annotated[str | None, Header(alias=SESSION_HEADER, max_length=100)]
 
 
 def current_repo(service: Service, session: SessionToken = None) -> Repo:
@@ -58,7 +57,9 @@ def current_repo(service: Service, session: SessionToken = None) -> Repo:
             )
         return repo
     if service.demo is None:
-        raise HTTPException(status_code=503, detail="The demo repository is not available. Upload a repository instead.")
+        raise HTTPException(
+            status_code=503, detail="The demo repository is not available. Upload a repository instead."
+        )
     return service.demo
 
 
@@ -71,11 +72,11 @@ def repo_info(repo: Repo, service: RepoService) -> RepoInfo:
 
 
 @router.get("/health")
-async def health(service: Service) -> Dict[str, Any]:
+async def health(service: Service) -> dict[str, Any]:
     settings = service.settings
     grammars = grammar_status()
     served = service.served_config
-    warnings: List[str] = []
+    warnings: list[str] = []
     if settings.chunker == "ast" and not all(grammars.values()):
         missing = ", ".join(kind for kind, loaded in grammars.items() if not loaded)
         warnings.append(f"ast chunker configured but grammars failed to load ({missing}); those files use legacy")
@@ -117,12 +118,12 @@ async def unload_repo(service: Service, session: SessionToken = None) -> None:
 
 
 @router.get("/tree")
-def get_tree(repo: CurrentRepo) -> List[Dict[str, Any]]:
+def get_tree(repo: CurrentRepo) -> list[dict[str, Any]]:
     return build_repo_tree(repo.root, repo.root)
 
 
-def build_repo_tree(path: Path, base_path: Path) -> List[Dict[str, Any]]:
-    tree: List[Dict[str, Any]] = []
+def build_repo_tree(path: Path, base_path: Path) -> list[dict[str, Any]]:
+    tree: list[dict[str, Any]] = []
     try:
         items = sorted(path.iterdir(), key=lambda item: (item.is_file(), item.name.lower()))
     except OSError:  # unloaded while being read
@@ -139,7 +140,7 @@ def build_repo_tree(path: Path, base_path: Path) -> List[Dict[str, Any]]:
 
 
 @router.get("/file-content")
-def get_file_content(repo: CurrentRepo, path: str) -> Dict[str, str]:
+def get_file_content(repo: CurrentRepo, path: str) -> dict[str, str]:
     try:
         full_path = resolve_inside(repo.root, path)
     except PathEscapesRoot as exc:
@@ -207,7 +208,7 @@ async def search(query: SearchQuery, repo: CurrentRepo, service: Service) -> Sea
         return SearchResponse(results=[], message="This repository has no indexable source files.")
 
     results = [local_result(text, chunk) for chunk in candidates[:LOCAL_RESULT_LIMIT]]
-    message: Optional[str] = None
+    message: str | None = None
     used_ai = False
     groq_api_key = (query.groqApiKey or "").strip()
     if groq_api_key:
@@ -226,7 +227,7 @@ async def search(query: SearchQuery, repo: CurrentRepo, service: Service) -> Sea
     )
 
 
-def local_result(query: str, chunk: Dict[str, Any]) -> SearchResult:
+def local_result(query: str, chunk: dict[str, Any]) -> SearchResult:
     return SearchResult(
         id=chunk["id"],
         file_name=chunk["file_name"],
@@ -245,7 +246,7 @@ def local_result(query: str, chunk: Dict[str, Any]) -> SearchResult:
     )
 
 
-def local_reason(query: str, chunk: Dict[str, Any]) -> str:
+def local_reason(query: str, chunk: dict[str, Any]) -> str:
     terms = {term for term, _ in build_query_terms(query)}
     for label, field in (("name", "symbol_terms"), ("path", "path_terms"), ("code", "term_freqs")):
         matched = sorted(terms & chunk[field].keys() if field == "term_freqs" else terms & chunk[field])
