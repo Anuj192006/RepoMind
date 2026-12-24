@@ -11,3 +11,10 @@ venv
 __pycache__
 .pytest_cache
 README.md
+.cache
+.repomind_index
+eval
+benchmarks
+docs
+scripts
+backend/tests

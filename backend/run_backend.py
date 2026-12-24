@@ -5,6 +5,8 @@ from pathlib import Path
 
 import uvicorn
 
+from allocator import keep_heap_compact
+
 
 def main() -> None:
     backend_dir = Path(__file__).resolve().parent
@@ -18,12 +20,16 @@ def main() -> None:
     # different interpreter than the one that has our dependencies installed.
     mp.set_executable(sys.executable)
 
+    # Before any worker thread exists, since each would claim a heap of its own.
+    keep_heap_compact()
+
     uvicorn.run(
         "main:app",
         host=host,
         port=port,
         reload=reload_enabled,
-        reload_dirs=[str(backend_dir)],
+        access_log=False,  # request_log writes one JSON line per request instead
+        reload_dirs=[str(backend_dir)] if reload_enabled else None,
     )
 
 

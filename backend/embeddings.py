@@ -11,7 +11,7 @@ vector half of hybrid retrieval needs its own provider. Two are available:
 ``hashing``
     A deterministic numpy-only bag-of-tokens projection. Much weaker than a trained
     model, but it needs no model download, so the eval harness and the hybrid search
-    path still run on a core install. Used automatically when ``local`` is missing.
+    path still run on a core install. The server never picks it by itself (ADR 0004).
 
 Vectors are cached on disk keyed by ``sha256(provider + text)`` so re-running the eval
 harness over an unchanged corpus costs no model time.

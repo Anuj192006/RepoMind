@@ -32,6 +32,13 @@ from text_utils import (
 )
 
 
+# BM25 reads at most the first 400 terms of a body (text_utils.body_terms), and the file
+# preview reads the file, so text beyond this is only memory. A minified file is one long
+# line, and every function found on it would otherwise hold a copy of the whole line:
+# 141 copies of 142,155 characters in django 5.1.
+MAX_CHUNK_CHARS = 32_000
+
+
 def content_hash(embed_text: str) -> str:
     """Content address for a chunk: hash of the text that defines it.
 
@@ -82,7 +89,7 @@ def make_chunk(
     """
     start_line = max(1, start_line)
     end_line = max(start_line, end_line)
-    chunk_text = "\n".join(content_lines[start_line - 1 : end_line]).strip()
+    chunk_text = "\n".join(content_lines[start_line - 1 : end_line]).strip()[:MAX_CHUNK_CHARS]
     file_name = Path(relative_path).name
     preview = build_preview(chunk_text)
 
@@ -102,7 +109,6 @@ def make_chunk(
 
     term_freqs = Counter(sys.intern(term) for term in all_terms)
     document_length = sum(term_freqs.values()) or 1
-
 
     suffix = f"#{part_index}" if part_total > 1 else ""
     chunk_id = f"{relative_path}:{start_line}-{end_line}:{symbol_name or symbol_kind}{suffix}"

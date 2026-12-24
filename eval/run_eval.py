@@ -166,11 +166,14 @@ def _load_reranker():
     """Wrap the async Groq reranker from the backend in a sync call."""
     import asyncio
 
-    import main as backend_main
+    from groq_client import rerank_with_groq
+    from settings import Settings
+
+    model = Settings().groq_model
 
     def rerank(query: str, api_key: str, candidates: List[dict]) -> List[dict]:
         try:
-            outcome = asyncio.run(backend_main.rerank_with_groq(query, api_key, candidates))
+            outcome = asyncio.run(rerank_with_groq(query, api_key, candidates, model=model))
         except Exception as exc:
             print(f"    rerank failed ({exc}); falling back to fused order")
             return candidates

@@ -13,7 +13,7 @@ export const Navbar = ({ onDemoClick, onDocsClick }) => {
       </div>
       
       <div className="hidden md:flex items-center gap-8">
-        <a href="https://github.com/anujupadhyay/RepoMind" target="_blank" rel="noreferrer" className="text-sm text-zinc-400 hover:text-white transition-colors">GitHub</a>
+        <a href="https://github.com/Anuj192006/RepoMind" target="_blank" rel="noreferrer" className="text-sm text-zinc-400 hover:text-white transition-colors">GitHub</a>
         <button onClick={onDocsClick} className="text-sm text-zinc-400 hover:text-white transition-colors">Docs</button>
       </div>
 

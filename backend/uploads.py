@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 from fastapi import HTTPException
 
-from indexer import MAX_FILE_SIZE_BYTES
+from indexer import MAX_FILE_SIZE_BYTES, is_indexable_name
 from safe_paths import PathEscapesRoot, resolve_inside
 
 _COPY_CHUNK = 1024 * 1024
@@ -88,7 +88,11 @@ def extract_zip(zip_path: Path, dest: Path, limits: UploadLimits) -> None:
         members = [info for info in archive.infolist() if not info.is_dir()]
         if len(members) > limits.max_entries:
             raise ArchiveTooLarge(f"Archive has {len(members)} entries; the limit is {limits.max_entries}")
-        wanted = [info for info in members if info.file_size <= limits.max_entry_bytes]
+        wanted = [
+            info
+            for info in members
+            if info.file_size <= limits.max_entry_bytes and is_indexable_name(Path(info.filename).name)
+        ]
         total = sum(info.file_size for info in wanted)
         if total > limits.max_total_bytes:
             raise ArchiveTooLarge(

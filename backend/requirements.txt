@@ -1,7 +1,7 @@
 # Runtime dependencies, every package pinned, transitive ones included.
 #
-# These are the exact versions Render installed for 09cd0d8 on 2026-12-24, which is
-# what has been serving the live demo since. Unpinned, each uncached rebuild took the
+# These are the exact versions Render installed for 09cd0d8 on 2026-12-24, plus
+# pydantic-settings, added since. Unpinned, each uncached rebuild took the
 # newest releases, so a deploy could break on a dependency nobody chose.
 #
 # To upgrade: change versions here deliberately, run the test suite in a clean venv
@@ -15,6 +15,7 @@ uvicorn==0.58.0
 python-multipart==0.0.37
 httpx==0.29.0
 python-dotenv==1.2.4
+pydantic-settings==2.16.4
 numpy==2.4.6
 tree_sitter==0.27.0
 tree_sitter_python==0.25.0

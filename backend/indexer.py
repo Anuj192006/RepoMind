@@ -12,10 +12,11 @@ harness uses to measure the AST chunker's contribution.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence
+from typing import Callable, Dict, Iterator, List, Optional
 
 from chunking import (
     AST_SUFFIXES,
@@ -27,15 +28,18 @@ from legacy_chunking import extract_legacy_chunks
 from search_index import SearchIndex
 from text_utils import get_language
 
+logger = logging.getLogger("repomind")
+
 MAX_FILE_SIZE_BYTES = 1_500_000
 
 
 class IndexTooLarge(ValueError):
-    """More chunks than the configured cap: the repository would not fit in memory."""
+    """The repository would not fit in the memory budget."""
 
 
 class IndexingTimedOut(TimeoutError):
     """Chunking passed its deadline."""
+
 
 IGNORED_FOLDERS = {
     "node_modules",
@@ -124,12 +128,15 @@ def is_binary_or_generated(relative_path: str) -> bool:
     return any(marker in normalized for marker in GENERATED_PATH_MARKERS)
 
 
+def is_indexable_name(name: str) -> bool:
+    return name not in IGNORED_FILES and Path(name).suffix.lower() in SUPPORTED_EXTENSIONS
+
+
 def should_index_file(path: Path) -> bool:
     try:
         return (
             path.is_file()
-            and path.name not in IGNORED_FILES
-            and path.suffix.lower() in SUPPORTED_EXTENSIONS
+            and is_indexable_name(path.name)
             and path.stat().st_size <= MAX_FILE_SIZE_BYTES
         )
     except OSError:
@@ -164,7 +171,7 @@ def read_source(path: Path) -> Optional[str]:
     try:
         return path.read_text(encoding="utf-8", errors="ignore")
     except Exception as exc:
-        print(f"Error reading {path}: {exc}")
+        logger.warning("Could not read a source file: %s", type(exc).__name__)
         return None
 
 
@@ -229,12 +236,15 @@ def build_chunks(
     repo_path: Path,
     *,
     chunker: str = "ast",
-    max_chunks: Optional[int] = None,
+    on_chunks: Optional[Callable[[List[Dict]], object]] = None,
     deadline: Optional[float] = None,
 ) -> List[Dict]:
-    """Chunk every indexable file. ``max_chunks`` and ``deadline`` (a ``time.monotonic()``
-    value) are checked per file, so a repository over either limit stops early instead
-    of finishing and then failing."""
+    """Chunk every indexable file.
+
+    ``on_chunks`` gets each file's chunks as they are made and may raise to stop, so a
+    repository over the memory budget stops early instead of finishing and then failing.
+    ``deadline`` is a ``time.monotonic()`` value, checked before each file.
+    """
     repo_path = Path(repo_path)
     all_chunks: List[Dict] = []
 
@@ -245,9 +255,10 @@ def build_chunks(
         if content is None:
             continue
         relative_path = file_path.relative_to(repo_path).as_posix()
-        all_chunks.extend(chunk_file(relative_path, content, chunker=chunker))
-        if max_chunks is not None and len(all_chunks) > max_chunks:
-            raise IndexTooLarge(f"Repository has more than {max_chunks} chunks")
+        file_chunks = chunk_file(relative_path, content, chunker=chunker)
+        if on_chunks is not None:
+            on_chunks(file_chunks)
+        all_chunks.extend(file_chunks)
 
     return all_chunks
 
@@ -258,11 +269,11 @@ def build_index(
     chunker: str = "ast",
     index: Optional[SearchIndex] = None,
     commit_sha: Optional[str] = None,
-    max_chunks: Optional[int] = None,
+    on_chunks: Optional[Callable[[List[Dict]], object]] = None,
     deadline: Optional[float] = None,
 ) -> SearchIndex:
     repo_path = Path(repo_path)
-    chunks = build_chunks(repo_path, chunker=chunker, max_chunks=max_chunks, deadline=deadline)
+    chunks = build_chunks(repo_path, chunker=chunker, on_chunks=on_chunks, deadline=deadline)
     # `index or SearchIndex()` would be wrong: an empty SearchIndex is falsy via
     # __len__, so a caller's fresh index would be silently replaced.
     target = index if index is not None else SearchIndex()

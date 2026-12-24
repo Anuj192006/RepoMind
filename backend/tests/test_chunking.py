@@ -12,7 +12,7 @@ from chunking import (
     extract_ast_spans,
     split_oversized,
 )
-from documents import embed_text_of
+from documents import MAX_CHUNK_CHARS, embed_text_of
 from indexer import chunk_file
 
 EXPRESS_STYLE_JS = """\
@@ -337,3 +337,10 @@ class TestDeterminism:
         spans = extract_ast_spans("lib/response.js", EXPRESS_STYLE_JS)
         starts = [span.start_line for span in spans]
         assert starts == sorted(starts)
+
+
+def test_functions_on_one_minified_line_do_not_each_store_the_whole_line():
+    line = "".join(f"function f{i}(a){{return a+{i}}};" for i in range(5_000))
+    chunks = chunk_file("dist/bundle.js", line)
+    assert len(chunks) > 100
+    assert max(len(chunk["content"]) for chunk in chunks) == MAX_CHUNK_CHARS

@@ -33,6 +33,7 @@ __pycache__/
 # RepoMind eval + caches
 eval/corpora/
 eval/results/
+benchmarks/corpora/
 .cache/
 .repomind_index/
 

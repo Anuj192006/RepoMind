@@ -71,7 +71,7 @@ class TestExtractZip:
 
     def test_rejects_a_zip_bomb_before_writing_anything(self, tmp_path):
         """Highly compressible content: tiny on the wire, huge on disk."""
-        archive = _zip(tmp_path, {f"bomb{i}.txt": b"\0" * (100 * 1024) for i in range(3)})
+        archive = _zip(tmp_path, {f"bomb{i}.json": b"\0" * (100 * 1024) for i in range(3)})
         assert archive.stat().st_size < 4 * 1024
         dest = tmp_path / "out"
         with pytest.raises(ArchiveRejected, match="uncompressed"):
@@ -85,6 +85,13 @@ class TestExtractZip:
         extract_zip(archive, dest, limits)
         assert (dest / "small.py").exists()
         assert not (dest / "huge.min.js").exists()
+
+    def test_skips_files_that_are_never_indexed(self, tmp_path):
+        """Images and binaries would only use disk and page cache."""
+        archive = _zip(tmp_path, {"a.py": "x = 1\n", "logo.png": b"\x89PNG", "package-lock.json": "{}"})
+        dest = tmp_path / "out"
+        extract_zip(archive, dest, SMALL)
+        assert [path.name for path in dest.rglob("*") if path.is_file()] == ["a.py"]
 
     @pytest.mark.parametrize("member", ["../escape.py", "/abs/escape.py", "a/../../escape.py"])
     def test_never_writes_outside_the_destination(self, tmp_path, member):
@@ -103,8 +110,8 @@ class TestExtractZip:
 
 
 class TestIndexingLimits:
-    """A chunk cap makes the memory worst case a configured number instead of an
-    extrapolation; a deadline makes the indexing time bounded on a 0.15 CPU host."""
+    """A memory budget makes the worst case a configured number instead of an
+    extrapolation; a deadline bounds the indexing time on a 0.15 CPU host."""
 
     @staticmethod
     def _repo(tmp_path, files):
@@ -115,13 +122,19 @@ class TestIndexingLimits:
             path.write_text("def a():\n    return 1\n\n\ndef b():\n    return 2\n")
         return root
 
-    def test_chunk_cap_stops_indexing(self, tmp_path):
+    def test_a_callback_can_stop_indexing_part_way(self, tmp_path):
         from indexer import IndexTooLarge, build_chunks
 
-        root = self._repo(tmp_path, files=6)
-        assert len(build_chunks(root)) == 12
-        with pytest.raises(IndexTooLarge, match="11"):
-            build_chunks(root, max_chunks=11)
+        seen = []
+
+        def stop_after_two_files(chunks):
+            seen.append(len(chunks))
+            if len(seen) == 2:
+                raise IndexTooLarge("full")
+
+        with pytest.raises(IndexTooLarge):
+            build_chunks(self._repo(tmp_path, files=6), on_chunks=stop_after_two_files)
+        assert seen == [2, 2]
 
     def test_deadline_stops_indexing(self, tmp_path):
         import time

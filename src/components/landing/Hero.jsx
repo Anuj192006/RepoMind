@@ -3,7 +3,14 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Button } from '../ui/Button'
 import { ArrowRight } from 'lucide-react'
 
-export const Hero = ({ onDemoClick }) => {
+const BACKEND_STATUS = {
+  waking: { label: 'Waking the backend, up to a minute', dot: 'bg-amber-500 animate-pulse' },
+  online: { label: 'Backend online', dot: 'bg-emerald-500' },
+  offline: { label: 'Backend not responding', dot: 'bg-rose-500' },
+}
+
+export const Hero = ({ onDemoClick, backendStatus = 'waking' }) => {
+  const status = BACKEND_STATUS[backendStatus]
   const [showArch, setShowArch] = useState(false)
 
   return (
@@ -18,8 +25,8 @@ export const Hero = ({ onDemoClick }) => {
           transition={{ duration: 0.5 }}
         >
           <span className="mb-8 inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/50 px-3 py-1 text-xs text-zinc-400">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Backend Online
+            <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`} />
+            {status.label}
           </span>
           
           <h1 className="mb-6 bg-gradient-to-b from-white to-zinc-500 bg-clip-text text-4xl font-bold tracking-tight text-transparent sm:text-5xl md:text-7xl">
@@ -27,7 +34,7 @@ export const Hero = ({ onDemoClick }) => {
           </h1>
           
           <p className="mx-auto mb-10 max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg md:text-xl">
-            Search repositories by meaning, not keywords. RepoMind narrows code candidates locally, then uses Groq AI to rerank the snippets that actually answer your question.
+            Ask a question and get the function that answers it. Try it on Flask&apos;s source code, or upload your own project.
           </p>
           
           <div className="mb-16 flex flex-col items-stretch justify-center gap-4 sm:mb-20 sm:flex-row sm:items-center">
@@ -59,15 +66,15 @@ export const Hero = ({ onDemoClick }) => {
                 <div className="space-y-6 text-zinc-400">
                   <div>
                     <h4 className="text-white font-medium mb-2">1. Parsing & Chunking</h4>
-                    <p>The backend scans the uploaded repository, filters unnecessary files, and chunks source code by functions, classes, components, hooks, API handlers, and file-level fallbacks.</p>
+                    <p>The backend skips vendored and generated files and splits source code into functions and classes with tree-sitter.</p>
                   </div>
                   <div>
-                    <h4 className="text-white font-medium mb-2">2. Local Candidate Retrieval</h4>
-                    <p>RepoMind scores the in-memory code chunks with BM25, fuzzy matching, and symbol or path overlap to produce a strong shortlist without shipping the whole codebase to the model.</p>
+                    <h4 className="text-white font-medium mb-2">2. Ranking</h4>
+                    <p>Each one is scored with BM25 plus matches on its name and path. The index is kept in memory, and your upload can only be searched from your browser.</p>
                   </div>
                   <div>
-                    <h4 className="text-white font-medium mb-2">3. Groq AI Reranking</h4>
-                    <p>Only the top candidates are sent to Groq, which returns strict JSON describing the most relevant snippets, confidence, and a short explanation for each match.</p>
+                    <h4 className="text-white font-medium mb-2">3. Optional LLM reranking</h4>
+                    <p>If you add your own Groq API key, the top candidates are sent to a language model that reorders them. It is off by default.</p>
                   </div>
                 </div>
                 <Button className="mt-8 w-full" onClick={() => setShowArch(false)}>Close</Button>

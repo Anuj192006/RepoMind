@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Search, Folder, File, History, Hash, Clock, ArrowLeft, Upload, RefreshCw, FileCode, Terminal, AlertCircle } from 'lucide-react'
+import { Search, Folder, File, Hash, ArrowLeft, Upload, RefreshCw, FileCode, Terminal, AlertCircle } from 'lucide-react'
 import { Button } from '../ui/Button'
 import Editor from '@monaco-editor/react'
 import { ApiError, apiRequest, getApiBaseUrl, getErrorMessage } from '../../lib/api'
+import { clearSession, setSession } from '../../lib/session'
 
 const API_BASE_URL = getApiBaseUrl()
+// Answered by the demo repository, flask 3.0.3.
+const EXAMPLE_QUERIES = [
+  'where is the session cookie signed',
+  'register a blueprint',
+  'run the development server',
+  'how are templates rendered',
+]
 const TREE_TIMEOUT_MS = 70000
 const SEARCH_TIMEOUT_MS = 90000
 const UPLOAD_TIMEOUT_MS = 180000
@@ -131,16 +139,16 @@ export const Workspace = ({ onBack }) => {
   const [results, setResults] = useState([])
   const [isSearching, setIsSearching] = useState(false)
   const [selectedResult, setSelectedResult] = useState(null)
+  const [repo, setRepo] = useState(null)
   const [repoTree, setRepoTree] = useState([])
   const [selectedFilePath, setSelectedFilePath] = useState(null)
   const [fileContent, setFileContent] = useState(null)
   const [isLoadingFile, setIsLoadingFile] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [searchMessage, setSearchMessage] = useState('')
-  const [statusMessage, setStatusMessage] = useState('')
+  const [notice, setNotice] = useState('')
   const [apiError, setApiError] = useState('')
   const [uploadError, setUploadError] = useState('')
-  const [backendIndexStatus, setBackendIndexStatus] = useState('idle')
   const [isBootstrapping, setIsBootstrapping] = useState(true)
   const [isWaitingOnBackend, setIsWaitingOnBackend] = useState(false)
   const [backendWaitMessage, setBackendWaitMessage] = useState('')
@@ -151,7 +159,6 @@ export const Workspace = ({ onBack }) => {
   const hasInitializedRef = useRef(false)
   const activeBackendRequestsRef = useRef(0)
   const backendWaitTimerRef = useRef(null)
-  const normalizedSearchMessage = searchMessage.toLowerCase()
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -208,60 +215,63 @@ export const Workspace = ({ onBack }) => {
     )
   }, [withBackendLoader])
 
-  const fetchBackendState = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) {
-      setIsBootstrapping(true)
-    }
+  const loadRepo = useCallback(async () => {
+    setIsBootstrapping(true)
+    const request = () => Promise.all([
+      apiRequest('/repo', { timeoutMs: TREE_TIMEOUT_MS }),
+      apiRequest('/tree', { timeoutMs: TREE_TIMEOUT_MS }),
+    ])
 
     try {
-      const [health, tree] = await withBackendLoader(
-        () => Promise.all([
-          apiRequest('/health', { timeoutMs: TREE_TIMEOUT_MS }),
-          apiRequest('/tree', { timeoutMs: TREE_TIMEOUT_MS }),
-        ]),
-        'Waking up the backend. Render free instances can take up to a minute to respond.',
-      )
-
+      const [nextRepo, tree] = await withBackendLoader(async () => {
+        try {
+          return await request()
+        } catch (error) {
+          if (error.status !== 410) throw error
+          setNotice(error.message)
+          return request() // the session is cleared by now, so this loads the demo
+        }
+      }, 'Waking up the backend. Render free instances can take up to a minute to respond.')
+      setRepo(nextRepo)
       setRepoTree(tree)
       setApiError('')
-
-      const nextIndexStatus = health?.index_status?.status || 'ready'
-      setBackendIndexStatus(nextIndexStatus)
-
-      if (nextIndexStatus === 'indexing') {
-        setStatusMessage(health.index_status.message || 'The semantic index is still warming up.')
-      } else if (nextIndexStatus === 'error') {
-        setStatusMessage(health.index_status.message || 'The backend failed to build the semantic index.')
-      } else if (statusMessage.startsWith('Building semantic index')) {
-        setStatusMessage('')
-      }
     } catch (error) {
+      setRepo(null)
       setRepoTree([])
-      setBackendIndexStatus('offline')
       setApiError(getErrorMessage(error, `Unable to reach the backend at ${API_BASE_URL}.`))
     } finally {
-      if (!silent) {
-        setIsBootstrapping(false)
-      }
+      setIsBootstrapping(false)
     }
-  }, [statusMessage, withBackendLoader])
+  }, [withBackendLoader])
+
+  const clearView = () => {
+    setResults([])
+    setSelectedResult(null)
+    setFileContent(null)
+    setSelectedFilePath(null)
+    setSearchMessage('')
+    setUploadError('')
+    setNotice('')
+  }
+
+  // Shows a failed request. If the server has unloaded this visitor's repository, go
+  // back to the demo and say why, instead of reporting a connection problem.
+  const handleRequestError = async (error, fallbackMessage) => {
+    if (error.status === 410) {
+      clearView()
+      setNotice(error.message)
+      await loadRepo()
+    } else {
+      setApiError(getErrorMessage(error, fallbackMessage))
+    }
+  }
 
   useEffect(() => {
     if (hasInitializedRef.current) return
 
     hasInitializedRef.current = true
-    fetchBackendState()
-  }, [fetchBackendState])
-
-  useEffect(() => {
-    if (backendIndexStatus !== 'indexing') return
-
-    const timeoutId = window.setTimeout(() => {
-      fetchBackendState({ silent: true })
-    }, 3000)
-
-    return () => window.clearTimeout(timeoutId)
-  }, [backendIndexStatus, fetchBackendState])
+    loadRepo()
+  }, [loadRepo])
 
   useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return
@@ -307,7 +317,7 @@ export const Workspace = ({ onBack }) => {
       const data = await loadFileContent(result.path)
       setFileContent(data)
     } catch (error) {
-      setApiError(getErrorMessage(error, 'Failed to load the selected file.'))
+      await handleRequestError(error, 'Failed to load the selected file.')
     } finally {
       setIsLoadingFile(false)
     }
@@ -323,19 +333,20 @@ export const Workspace = ({ onBack }) => {
       const data = await loadFileContent(path)
       setFileContent(data)
     } catch (error) {
-      setApiError(getErrorMessage(error, 'Failed to fetch file content.'))
+      await handleRequestError(error, 'Failed to fetch file content.')
     } finally {
       setIsLoadingFile(false)
     }
   }
 
-  const handleSearch = async (e) => {
-    if (e) e.preventDefault()
-    if (!query.trim()) return
+  const runSearch = async (text) => {
+    if (!text.trim()) return
 
     setIsSearching(true)
     setSearchMessage('')
     setApiError('')
+    setUploadError('')
+    setNotice('')
 
     try {
       const data = await withBackendLoader(
@@ -343,7 +354,7 @@ export const Workspace = ({ onBack }) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            query: query.trim(),
+            query: text.trim(),
             groqApiKey: groqApiKey.trim() || undefined,
           }),
           timeoutMs: SEARCH_TIMEOUT_MS,
@@ -362,11 +373,15 @@ export const Workspace = ({ onBack }) => {
     } catch (error) {
       setResults([])
       setSelectedResult(null)
-      setSearchMessage('')
-      setApiError(getErrorMessage(error, 'Search failed.'))
+      await handleRequestError(error, 'Search failed.')
     } finally {
       setIsSearching(false)
     }
+  }
+
+  const handleSearch = (e) => {
+    e.preventDefault()
+    runSearch(query)
   }
 
   const handleUploadClick = () => {
@@ -380,7 +395,7 @@ export const Workspace = ({ onBack }) => {
     setIsUploading(true)
     setApiError('')
     setUploadError('')
-    setSearchMessage('')
+    setNotice('')
 
     const formData = new FormData()
     formData.append('file', file)
@@ -395,21 +410,15 @@ export const Workspace = ({ onBack }) => {
         'Uploading your project and waiting for the backend to respond. The first request may take a while on Render.',
       )
 
-      await fetchBackendState({ silent: true })
-      setResults([])
-      setSelectedResult(null)
-      setFileContent(null)
-      setSelectedFilePath(null)
-      setStatusMessage(data.message || 'Repository indexed successfully.')
+      setSession(data.session)
+      clearView()
+      setQuery('')
+      await loadRepo()
+      setNotice(`Sections of code indexed: ${data.chunk_count.toLocaleString()}. Only this browser can search them.`)
     } catch (error) {
+      // A status means the server refused this upload (too large, busy, timed out).
+      // Nothing else changed, so what is on screen is still right.
       if (error instanceof ApiError && error.status) {
-        // The server answered and refused the upload (too large, busy, timed out). It is
-        // not a connection problem, and the server has gone back to the sample repo.
-        await fetchBackendState({ silent: true })
-        setResults([])
-        setSelectedResult(null)
-        setFileContent(null)
-        setSelectedFilePath(null)
         setUploadError(getErrorMessage(error, 'Upload failed.'))
       } else {
         setApiError(getErrorMessage(error, 'Upload failed.'))
@@ -420,25 +429,16 @@ export const Workspace = ({ onBack }) => {
     }
   }
 
-  const handleReset = async () => {
-    setApiError('')
-    setUploadError('')
-
+  const handleOpenDemo = async () => {
     try {
-      const data = await withBackendLoader(
-        () => apiRequest('/reset', { timeoutMs: SEARCH_TIMEOUT_MS }),
-        'Reloading the sample repository. The backend may still be waking up.',
-      )
-      await fetchBackendState({ silent: true })
-      setResults([])
-      setSelectedResult(null)
-      setFileContent(null)
-      setSelectedFilePath(null)
-      setSearchMessage('')
-      setStatusMessage(data.message || 'Sample repository reloaded.')
-    } catch (error) {
-      setApiError(getErrorMessage(error, 'Reset failed.'))
+      await apiRequest('/repo', { method: 'DELETE' })
+    } catch {
+      // Only frees server memory early; the server also unloads idle repositories itself.
     }
+    clearSession()
+    clearView()
+    setQuery('')
+    await loadRepo()
   }
 
   return (
@@ -460,14 +460,16 @@ export const Workspace = ({ onBack }) => {
           <div className="hidden h-4 w-px bg-zinc-800 sm:block" />
           <div className="flex min-w-0 items-center gap-2">
             <Hash size={16} className="text-zinc-500" />
-            <span className="truncate text-xs font-medium uppercase tracking-wider text-zinc-300">RepoMind / active-workspace</span>
+            <span className="truncate text-xs font-medium uppercase tracking-wider text-zinc-300">RepoMind / {repo?.name || 'loading'}</span>
           </div>
         </div>
         <div className="flex w-full items-center gap-2 sm:w-auto">
-          <Button variant="outline" size="sm" onClick={handleReset} className="flex-1 justify-center gap-2 sm:flex-none">
-            <RefreshCw size={14} />
-            Sample Repo
-          </Button>
+          {repo?.source === 'upload' ? (
+            <Button variant="outline" size="sm" onClick={handleOpenDemo} disabled={isUploading} className="flex-1 justify-center gap-2 sm:flex-none">
+              <RefreshCw size={14} />
+              Back to Demo
+            </Button>
+          ) : null}
           <Button variant="primary" size="sm" onClick={handleUploadClick} disabled={isUploading} className="flex-1 justify-center gap-2 sm:flex-none">
             {isUploading ? <RefreshCw size={14} className="animate-spin" /> : <Upload size={14} />}
             Upload Project
@@ -480,9 +482,11 @@ export const Workspace = ({ onBack }) => {
         <aside className="w-full border-b border-zinc-900 bg-zinc-950/20 lg:w-64 lg:min-w-64 lg:border-b-0 lg:border-r lg:overflow-hidden">
           <div className="p-4 border-b border-zinc-900">
             <div className="flex items-center justify-between mb-4">
-              <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Repository</span>
+              <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
+                {repo?.source === 'demo' ? 'Demo repository' : 'Your repository'}
+              </span>
             </div>
-            <div className="overflow-y-auto pr-1 max-h-48 sm:max-h-60 lg:max-h-[calc(100vh-300px)]">
+            <div className="overflow-y-auto pr-1 max-h-48 sm:max-h-60 lg:max-h-[calc(100vh-140px)]">
               {apiError ? (
                 <StatusBanner
                   tone="error"
@@ -490,7 +494,7 @@ export const Workspace = ({ onBack }) => {
                   message={apiError}
                   detail={`API base: ${API_BASE_URL}`}
                   actionLabel="Retry"
-                  onAction={() => fetchBackendState()}
+                  onAction={loadRepo}
                 />
               ) : repoTree.length > 0 ? (
                 <FileTree
@@ -506,31 +510,6 @@ export const Workspace = ({ onBack }) => {
                   </p>
                 </div>
               )}
-            </div>
-          </div>
-          <div className="hidden p-4 md:flex md:flex-col md:gap-4 md:overflow-hidden">
-            <div className="flex items-center justify-between mb-4">
-              <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">History</span>
-              <History size={12} className="text-zinc-600" />
-            </div>
-            <div className="space-y-3 overflow-y-auto">
-              {[
-                { q: 'authentication logic' },
-                { q: 'retry mechanism' },
-                { q: 'binary search' },
-              ].map((h, i) => (
-                <div
-                  key={i}
-                  onClick={() => {
-                    setQuery(h.q)
-                    setSearchMessage('')
-                  }}
-                  className="flex items-center gap-2 text-sm text-zinc-500 hover:text-zinc-300 cursor-pointer"
-                >
-                  <Clock size={12} />
-                  <span className="truncate">{h.q}</span>
-                </div>
-              ))}
             </div>
           </div>
         </aside>
@@ -553,26 +532,29 @@ export const Workspace = ({ onBack }) => {
                   {isSearching ? <RefreshCw size={14} className="animate-spin" /> : 'Search'}
                 </Button>
               </div>
-              <div className="mt-3 flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
-                {['auth', 'retry', 'binary search', 'validation', 'knapsack'].map((term) => (
-                  <button
-                    key={term}
-                    type="button"
-                    onClick={() => {
-                      setQuery(term)
-                      setSearchMessage('')
-                    }}
-                    className="px-3 py-1 rounded-full border border-zinc-800 bg-zinc-900/50 text-[10px] text-zinc-500 hover:text-white transition-colors whitespace-nowrap"
-                  >
-                    {term}
-                  </button>
-                ))}
-              </div>
+              {repo?.source === 'demo' ? (
+                <div className="mt-3 flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
+                  {EXAMPLE_QUERIES.map((example) => (
+                    <button
+                      key={example}
+                      type="button"
+                      disabled={isSearching}
+                      onClick={() => {
+                        setQuery(example)
+                        runSearch(example)
+                      }}
+                      className="px-3 py-1 rounded-full border border-zinc-800 bg-zinc-900/50 text-[10px] text-zinc-500 hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      {example}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <div className="mt-3 rounded-2xl border border-zinc-900 bg-zinc-950/40 px-4 py-3">
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Groq API Key</p>
-                    <p className="text-[10px] text-zinc-600 mt-1">Saved locally and sent only with AI search requests.</p>
+                    <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Groq API key (optional)</p>
+                    <p className="text-[10px] text-zinc-600 mt-1">Reorders results with an LLM. Stored in this browser and sent with your searches.</p>
                   </div>
                   <button
                     type="button"
@@ -628,7 +610,7 @@ export const Workspace = ({ onBack }) => {
                   message={apiError}
                   detail={`Requests are targeting ${API_BASE_URL}`}
                   actionLabel="Retry"
-                  onAction={() => fetchBackendState()}
+                  onAction={loadRepo}
                 />
               ) : null}
 
@@ -636,18 +618,12 @@ export const Workspace = ({ onBack }) => {
                 <StatusBanner tone="error" title="Upload rejected" message={uploadError} />
               ) : null}
 
-              {!apiError && statusMessage ? (
-                <StatusBanner
-                  tone={backendIndexStatus === 'error' ? 'error' : backendIndexStatus === 'indexing' ? 'info' : 'neutral'}
-                  title={backendIndexStatus === 'indexing' ? 'Indexing' : backendIndexStatus === 'error' ? 'Backend Error' : 'Workspace'}
-                  message={statusMessage}
-                />
-              ) : null}
+              {!apiError && notice ? <StatusBanner title="Workspace" message={notice} /> : null}
 
-              {!apiError && searchMessage && results.length === 0 ? (
+              {!apiError && searchMessage ? (
                 <StatusBanner
-                  tone={searchMessage.toLowerCase().includes('indexing') ? 'info' : 'warning'}
-                  title={searchMessage.toLowerCase().includes('indexing') ? 'Backend Starting' : 'No Results Yet'}
+                  tone="warning"
+                  title={results.length > 0 ? 'AI reranking unavailable' : 'No results'}
                   message={searchMessage}
                 />
               ) : null}
@@ -661,13 +637,6 @@ export const Workspace = ({ onBack }) => {
                   </div>
                 ) : results.length > 0 ? (
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
-                    {searchMessage ? (
-                      <StatusBanner
-                        tone="warning"
-                        title={normalizedSearchMessage.includes('groq api key') ? 'AI Search Disabled' : normalizedSearchMessage.includes('groq') ? 'AI Search Fallback' : 'Search Notice'}
-                        message={searchMessage}
-                      />
-                    ) : null}
                     {results.map((res) => (
                       <SearchResultCard
                         key={res.id}

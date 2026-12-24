@@ -27,7 +27,7 @@ export const DocsModal = ({ isOpen, onClose }) => {
                 </div>
                 <div>
                   <h3 className="text-xl font-bold text-white">Documentation</h3>
-                  <p className="text-xs text-zinc-500">Technical guide to RepoMind Intelligence</p>
+                  <p className="text-xs text-zinc-500">How RepoMind works</p>
                 </div>
               </div>
               <button onClick={onClose} className="p-2 hover:bg-zinc-900 rounded-full transition-colors">
@@ -42,7 +42,7 @@ export const DocsModal = ({ isOpen, onClose }) => {
                   What is RepoMind?
                 </h4>
                 <p className="text-zinc-400 leading-relaxed">
-                  RepoMind is an AI-powered code search workspace that lets developers navigate complex repositories with natural language. It mixes fast local retrieval with Groq-based reranking so results follow meaning instead of exact wording alone.
+                  RepoMind searches a code repository with plain-English questions and returns the functions and classes that match. It opens on Flask 3.0.3, and you can upload your own project as a zip.
                 </p>
               </section>
 
@@ -50,50 +50,50 @@ export const DocsModal = ({ isOpen, onClose }) => {
                 <div className="space-y-4">
                   <h4 className="text-sm font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
                     <Cpu size={16} />
-                    Search Engine Logic
+                    How search works
                   </h4>
                   <p className="text-sm text-zinc-400 leading-relaxed">
-                    RepoMind first retrieves the best local candidates, then asks Groq to semantically rank the shortlist. 
+                    Search is keyword-based: it finds code that shares words with your question, in its name, path or body.
                   </p>
                   <ul className="text-sm text-zinc-500 space-y-2 list-disc pl-4">
-                    <li>Chunking by functions, classes, components, hooks, and handlers</li>
-                    <li>BM25, fuzzy, and metadata scoring for local candidate retrieval</li>
-                    <li>Groq reranking over only the top code snippets</li>
+                    <li>Code is split into functions and classes with tree-sitter</li>
+                    <li>Results are ranked with BM25 plus name, path and fuzzy matches</li>
+                    <li>With your own Groq key, a language model reorders the top results</li>
                   </ul>
                 </div>
                 <div className="space-y-4">
                   <h4 className="text-sm font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
                     <Search size={16} />
-                    Search Reliability
+                    Your data
                   </h4>
                   <p className="text-sm text-zinc-400 leading-relaxed">
-                    The app always returns the closest local matches, even if Groq is unavailable or the user key is invalid. 
+                    An upload can only be searched from the browser that uploaded it. The server keeps it in memory and removes it when space is needed or the server restarts.
                   </p>
                   <ul className="text-sm text-zinc-500 space-y-2 list-disc pl-4">
-                    <li>User-provided Groq keys are stored only in browser localStorage</li>
-                    <li>Missing or invalid keys trigger a clean local-search fallback</li>
-                    <li>Confidence and reasoning are surfaced directly in the UI</li>
+                    <li>Your Groq key stays in this browser and is sent only with your searches</li>
+                    <li>Without a key, no code is sent to any third party</li>
+                    <li>Uploads are limited to 30 MiB zipped and 150 MiB of source</li>
                   </ul>
                 </div>
               </section>
 
               <section>
-                <h4 className="text-sm font-bold text-zinc-500 uppercase tracking-widest mb-6">Upload & Processing Flow</h4>
+                <h4 className="text-sm font-bold text-zinc-500 uppercase tracking-widest mb-6">What happens to an upload</h4>
                 <div className="relative border-l border-zinc-900 ml-3 space-y-8">
                   <div className="pl-8 relative">
                     <div className="absolute left-[-5px] top-1 w-2.5 h-2.5 rounded-full bg-zinc-800 border border-zinc-700" />
-                    <h5 className="text-sm font-semibold text-zinc-200 mb-1">1. Archive Extraction</h5>
-                    <p className="text-xs text-zinc-500">Zip files are extracted into a temporary backend workspace for indexing.</p>
+                    <h5 className="text-sm font-semibold text-zinc-200 mb-1">1. Unpack</h5>
+                    <p className="text-xs text-zinc-500">The zip is checked against size limits and its source files are extracted to a temporary directory.</p>
                   </div>
                   <div className="pl-8 relative">
                     <div className="absolute left-[-5px] top-1 w-2.5 h-2.5 rounded-full bg-zinc-800 border border-zinc-700" />
-                    <h5 className="text-sm font-semibold text-zinc-200 mb-1">2. Static Analysis & Filtering</h5>
-                    <p className="text-xs text-zinc-500">Folders like node_modules and .git are ignored, and source files are chunked by code structure instead of fixed windows.</p>
+                    <h5 className="text-sm font-semibold text-zinc-200 mb-1">2. Index</h5>
+                    <p className="text-xs text-zinc-500">Folders like node_modules and .git are skipped, and source files are split into functions and classes.</p>
                   </div>
                   <div className="pl-8 relative">
                     <div className="absolute left-[-5px] top-1 w-2.5 h-2.5 rounded-full bg-zinc-800 border border-zinc-700" />
-                    <h5 className="text-sm font-semibold text-zinc-200 mb-1">3. Candidate Ranking & AI Review</h5>
-                    <p className="text-xs text-zinc-500">Local retrieval scores candidates instantly, then Groq reranks the shortlist when a user key is provided.</p>
+                    <h5 className="text-sm font-semibold text-zinc-200 mb-1">3. Search</h5>
+                    <p className="text-xs text-zinc-500">The index stays in memory, and searches run against it.</p>
                   </div>
                 </div>
               </section>
@@ -107,12 +107,12 @@ export const DocsModal = ({ isOpen, onClose }) => {
                   <div className="flex gap-4">
                     <span className="text-emerald-500 w-12">POST</span>
                     <span className="text-zinc-300">/api/search</span>
-                    <span className="text-zinc-600 italic">Local retrieval plus Groq reranking</span>
+                    <span className="text-zinc-600 italic">Search the current repository</span>
                   </div>
                   <div className="flex gap-4">
                     <span className="text-blue-500 w-12">POST</span>
                     <span className="text-zinc-300">/api/upload-repo</span>
-                    <span className="text-zinc-600 italic">Project zip ingestion</span>
+                    <span className="text-zinc-600 italic">Upload and index a zip</span>
                   </div>
                   <div className="flex gap-4">
                     <span className="text-amber-500 w-12">GET</span>

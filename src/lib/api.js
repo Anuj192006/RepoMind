@@ -1,3 +1,5 @@
+import { SESSION_HEADER, clearSession, getSession } from './session'
+
 const DEFAULT_TIMEOUT_MS = 15000
 const configuredApiBase = (import.meta.env.VITE_API_BASE_URL || '/api').trim()
 const normalizedApiBase = configuredApiBase.replace(/\/+$/, '') || '/api'
@@ -60,12 +62,13 @@ export async function apiRequest(
   const url = toAbsoluteUrl(path, searchParams)
   const controller = new AbortController()
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs)
+  const session = getSession()
 
   try {
     const response = await fetch(url, {
       method,
       body,
-      headers,
+      headers: session ? { ...headers, [SESSION_HEADER]: session } : headers,
       signal: controller.signal,
     })
 
@@ -75,7 +78,9 @@ export async function apiRequest(
       : await response.text()
 
     if (!response.ok) {
-      const detail = typeof data === 'object' ? data?.detail || data?.message : data
+      // The server unloaded this visitor's upload. Without the token, requests go to the demo.
+      if (response.status === 410) clearSession()
+      const detail = typeof data === 'object' ? data?.detail : data
       throw new ApiError(
         detail || `Request failed with status ${response.status}.`,
         { status: response.status, url: url.toString(), detail },

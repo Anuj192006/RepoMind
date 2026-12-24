@@ -1,6 +1,6 @@
 # ADR 0006: Upload and indexing limits; indexing off the event loop
 
-- Status: accepted
+- Status: accepted. The single shared index and the chunk cap are replaced by ADR 0008
 - Date: 2026-12-24
 
 ## Context
