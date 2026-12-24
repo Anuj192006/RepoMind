@@ -20,8 +20,8 @@ Pipelines, selected by config name:
 
 from __future__ import annotations
 
+import heapq
 import math
-import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -51,6 +51,13 @@ QUERY_EXPANSIONS = {
 
 BM25_K1 = 1.5
 BM25_B = 0.75
+
+SYMBOL_OVERLAP_WEIGHT = 0.45
+PATH_OVERLAP_WEIGHT = 0.22
+FUZZY_WEIGHT = 0.75
+# RRF reads the whole lexical ranking, not just the results. Ranks this deep add at most
+# 1/(60+100) each, so below it the ranking without the fuzzy bonus is close enough.
+FUSION_LEXICAL_DEPTH = 100
 
 
 def build_query_terms(query: str) -> List[Tuple[str, float]]:
@@ -292,20 +299,46 @@ class SearchIndex:
             return 0.0
         return SequenceMatcher(None, normalized_query, chunk["search_text"]).ratio()
 
-    def lexical_scores(self, query: str) -> Dict[str, float]:
-        """The production lexical scorer: BM25 plus overlap and fuzzy bonuses."""
+    def lexical_scores(self, query: str, *, exact_top: Optional[int] = None) -> Dict[str, float]:
+        """The production lexical scorer: BM25 plus overlap and fuzzy bonuses.
+
+        The fuzzy bonus is a character-level diff and dominates the cost of a search, so
+        with ``exact_top`` it is computed only where it can matter. Each chunk's bonus
+        has a cheap upper bound. Chunks are visited from the highest possible score
+        down, and the pass stops once the next one cannot reach the ``exact_top``-th best
+        score. The top ``exact_top`` are exactly what scoring every chunk would give; the
+        rest keep their score without the bonus.
+        """
         weighted_terms = build_query_terms(query)
         raw_terms = {term for term, _ in weighted_terms}
+        fuzzy_query_length = len(normalize_identifier(query))
         scores: Dict[str, float] = {}
+        bounded: List[Tuple[float, int, float]] = []
 
-        for chunk in self.chunks:
-            bm25 = self.bm25_score(weighted_terms, chunk)
-            symbol_overlap = len(raw_terms & chunk["symbol_terms"])
-            path_overlap = len(raw_terms & chunk["path_terms"])
-            fuzzy = self.fuzzy_score(query, chunk)
-            score = bm25 + (symbol_overlap * 0.45) + (path_overlap * 0.22) + (fuzzy * 0.75)
+        for position, chunk in enumerate(self.chunks):
+            base = (
+                self.bm25_score(weighted_terms, chunk)
+                + len(raw_terms & chunk["symbol_terms"]) * SYMBOL_OVERLAP_WEIGHT
+                + len(raw_terms & chunk["path_terms"]) * PATH_OVERLAP_WEIGHT
+            )
+            if base > 0:
+                scores[chunk["id"]] = base
+            bound = _fuzzy_ratio_bound(fuzzy_query_length, len(chunk["search_text"]))
+            bounded.append((-(base + bound * FUZZY_WEIGHT), position, base))
+
+        bounded.sort()
+        best: List[float] = []  # min-heap of the exact_top best final scores so far
+        for negative_bound, position, base in bounded:
+            if exact_top is not None and len(best) >= exact_top and -negative_bound < best[0]:
+                break
+            chunk = self.chunks[position]
+            score = base + self.fuzzy_score(query, chunk) * FUZZY_WEIGHT
             if score > 0:
                 scores[chunk["id"]] = score
+            if exact_top is not None:
+                heapq.heappush(best, score)
+                if len(best) > exact_top:
+                    heapq.heappop(best)
 
         return scores
 
@@ -331,7 +364,8 @@ class SearchIndex:
         if not self.chunks:
             return []
 
-        lexical = self.lexical_scores(query) if config.use_lexical else {}
+        lexical_depth = max(limit, FUSION_LEXICAL_DEPTH) if config.use_vector else limit
+        lexical = self.lexical_scores(query, exact_top=lexical_depth) if config.use_lexical else {}
         vector = self.vector_scores(query) if config.use_vector else {}
 
         if config.use_lexical and config.use_vector:
@@ -382,6 +416,12 @@ class SearchIndex:
 
     def __len__(self) -> int:
         return len(self.chunks)
+
+
+def _fuzzy_ratio_bound(query_length: int, text_length: int) -> float:
+    """Most SequenceMatcher.ratio() can be: every character of the shorter text matched."""
+    total = query_length + text_length
+    return 2.0 * min(query_length, text_length) / total if total else 0.0
 
 
 def _ids_by_score(scores: Dict[str, float]) -> List[str]:
