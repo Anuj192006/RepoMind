@@ -159,7 +159,8 @@ def should_index_relative(relative_path: str) -> bool:
 
 def iter_source_files(root: Path) -> Iterator[Path]:
     for current_root, dirs, files in os.walk(root):
-        dirs[:] = [directory for directory in dirs if not is_ignored_directory(directory)]
+        # Sorted, or the order of the index would depend on the filesystem.
+        dirs[:] = sorted(directory for directory in dirs if not is_ignored_directory(directory))
         current_path = Path(current_root)
         for file_name in sorted(files):
             file_path = current_path / file_name
